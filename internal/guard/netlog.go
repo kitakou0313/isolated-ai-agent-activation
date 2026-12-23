@@ -33,12 +33,15 @@ func Netlog() error {
 		return err
 	}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	seen := map[string]bool{}
+	last := map[string]time.Time{}
 	return blockedHosts(f, func(host string) {
-		if seen[host] || len(seen) > 1000 {
+		if time.Since(last[host]) < time.Second {
 			return
 		}
-		seen[host] = true
+		if len(last) > 1000 {
+			clear(last)
+		}
+		last[host] = time.Now()
 		if res, err := client.Post("http://gateway:8082/blocked", "text/plain", strings.NewReader(host)); err == nil {
 			res.Body.Close()
 		}
@@ -92,9 +95,9 @@ func blockedHosts(r io.Reader, report func(string)) error {
 var reportedHost = regexp.MustCompile(`^[a-zA-Z0-9.\-\[\]:]{1,200}$`)
 
 // blockedHandler records what Netlog reports. The sender is not trusted, so
-// all it can do is add "blocked" lines with a host name in them.
-func blockedHandler(log *audit.Log) http.Handler {
-	left := make(chan struct{}, 2000)
+// all it can do is name hosts, in "blocked" log lines and notes to the LLM.
+func blockedHandler(log *audit.Log, note func(string)) http.Handler {
+	left := make(chan struct{}, 10000)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 201))
 		if r.Method != http.MethodPost || r.URL.Path != "/blocked" || !reportedHost.Match(b) {
@@ -104,6 +107,7 @@ func blockedHandler(log *audit.Log) http.Handler {
 		select {
 		case left <- struct{}{}:
 			log.Block("browser", string(b), "not in allowed_urls")
+			note(string(b))
 		default:
 		}
 	})

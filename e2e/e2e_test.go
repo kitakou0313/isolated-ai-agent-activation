@@ -255,6 +255,9 @@ func TestBrowsingStaysInsideAllowedURLs(t *testing.T) {
 	if !strings.Contains(r.out, "finished") || !strings.Contains(r.log, `"component":"tool","action":"allow"`) {
 		t.Error("unexpected output or log")
 	}
+	if !strings.Contains(strings.Join(l.outputs, ""), "not in allowed_urls): ") || !strings.Contains(strings.Join(l.outputs, ""), "blocked.test") {
+		t.Error("the LLM was not told what was blocked")
+	}
 	if !strings.Contains(r.log, `"component":"browser","action":"block","target":"blocked.test"`) {
 		t.Error("the host missing from the page was not logged")
 	}

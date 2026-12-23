@@ -29,10 +29,11 @@ type Relay struct {
 	policy *policy.Policy
 	log    *audit.Log
 	client *http.Client
+	notes  notes
 }
 
 func New(p *policy.Policy, log *audit.Log) *Relay {
-	return &Relay{policy: p, log: log, client: &http.Client{
+	return &Relay{policy: p, log: log, notes: notes{byCall: map[string]string{}}, client: &http.Client{
 		Transport: &http.Transport{Proxy: nil, ResponseHeaderTimeout: 30 * time.Minute},
 		// A redirect could lead to a different LLM.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -206,6 +207,7 @@ func (r *Relay) rewriteRequest(in object) (object, map[string]toolID, error) {
 		}
 	}
 	flushImages()
+	r.notes.annotate(input)
 	out["input"] = input
 	return out, tools, nil
 }

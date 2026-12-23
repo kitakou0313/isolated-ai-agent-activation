@@ -54,8 +54,9 @@ func Gateway() error {
 		errs <- s.ListenAndServe()
 	}
 	go serve(":8080", px)
-	go serve(":8081", relay.New(p, log))
-	go serve(":8082", blockedHandler(log))
+	rl := relay.New(p, log)
+	go serve(":8081", rl)
+	go serve(":8082", blockedHandler(log, rl.NoteBlocked))
 	go func() { errs <- forward(":6080", "agent:6080") }()
 	return <-errs
 }

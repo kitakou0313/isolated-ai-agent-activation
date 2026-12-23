@@ -15,9 +15,10 @@ import (
 )
 
 type env struct {
-	url  string
-	seen []byte // last request that reached the LLM
-	log  bytes.Buffer
+	relay *Relay
+	url   string
+	seen  []byte // last request that reached the LLM
+	log   bytes.Buffer
 }
 
 // start runs a relay in front of a fake LLM that answers with events.
@@ -31,8 +32,9 @@ func start(t *testing.T, events ...string) *env {
 		}
 	}))
 	t.Cleanup(llm.Close)
-	s := httptest.NewServer(New(&policy.Policy{LLMBaseURL: llm.URL + "/v1", Model: "m",
-		BrowserTools: []string{"click", "navigate_page"}, BuiltinTools: []string{"update_plan"}}, audit.New(&e.log)))
+	e.relay = New(&policy.Policy{LLMBaseURL: llm.URL + "/v1", Model: "m",
+		BrowserTools: []string{"click", "navigate_page"}, BuiltinTools: []string{"update_plan"}}, audit.New(&e.log))
+	s := httptest.NewServer(e.relay)
 	t.Cleanup(s.Close)
 	e.url = s.URL
 	return e
@@ -114,6 +116,37 @@ func TestToolResultsSimplified(t *testing.T) {
 	if len(got.Input) != 4 || got.Input[0]["output"] != "a\nb" || got.Input[1]["output"] != "plain" ||
 		got.Input[2]["role"] != "user" || !bytes.Contains(e.seen, []byte("data:x")) {
 		t.Errorf("%s", e.seen)
+	}
+}
+
+func TestBlockedHostsExplained(t *testing.T) {
+	e := start(t)
+	out := func(id string) string {
+		return `{"type":"function_call_output","call_id":"` + id + `","output":"now at chrome-error://chromewebdata/"}`
+	}
+	outputs := func(items string) (got []string) {
+		e.post(t, `{"model":"m","stream":true,"input":[`+items+`]}`)
+		var in struct{ Input []object }
+		json.Unmarshal(e.seen, &in)
+		for _, i := range in.Input {
+			if s, ok := i["output"].(string); ok {
+				got = append(got, s)
+			}
+		}
+		return got
+	}
+	e.relay.NoteBlocked("a.test")
+	if g := outputs(out("1")); !strings.Contains(g[0], "allowed_urls): a.test.") {
+		t.Errorf("not explained: %q", g)
+	}
+	// The note stays with its own result and does not spread to later ones.
+	if g := outputs(out("1") + "," + out("2")); !strings.Contains(g[0], "a.test") || strings.Contains(g[1], "[iaa]") {
+		t.Errorf("%q", g)
+	}
+	// A result the LLM has already answered is not changed afterwards.
+	e.relay.NoteBlocked("b.test")
+	if g := outputs(out("3") + `,{"type":"message","role":"assistant","content":[]}`); strings.Contains(g[0], "b.test") {
+		t.Errorf("%q", g)
 	}
 }
 
