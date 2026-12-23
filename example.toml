@@ -1,0 +1,22 @@
+# 使い方: iaa run example.toml
+
+[llm]
+base_url = "http://host.docker.internal:1234/v1" # このMacのLM Studio
+model = "qwen3.5-9b-mlx"
+# context_window = 32768 # LM Studio以外で、自動検出できないときに指定
+
+[browser]
+# ここにないURLは、ページ内の画像やスクリプトも含めて読み込めない
+allowed_urls = [
+  "https://example.com/*",
+  "https://iana.org/*",
+  "https://www.iana.org/*",
+]
+
+# 省略すると初期値のまま。approve（確認なし）、prompt（毎回確認）、auto、writes、deny（不許可）
+# [tools.browser]
+# click = "auto"
+# list_console_messages = "prompt"
+
+# [tools.builtin]
+# allow = ["update_plan"]

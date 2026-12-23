@@ -1,0 +1,28 @@
+package guard
+
+import (
+	"io"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestBlockedHosts(t *testing.T) {
+	in := `{"constants":{"x":"` + strings.Repeat("y", 2<<20) + `"},
+"events": [
+{"params":{"url":"https://cdn.test/a.js?token=1"},"source":{"id":1}},
+{"params":{"url":"https://ok.test/"},"source":{"id":2}},
+{"params":{"url":"https://down.test/"},"source":{"id":3}},
+{"params":{"net_error":-106},"source":{"id":1}},
+{"params":{"net_error":-105},"source":{"id":3}},
+{"params":{"net_error":-106},"source":{"id":9}},
+garbage "url"
+`
+	var got []string
+	if err := blockedHosts(strings.NewReader(in), func(h string) { got = append(got, h) }); err != io.EOF {
+		t.Error(err)
+	}
+	if !reflect.DeepEqual(got, []string{"cdn.test"}) {
+		t.Errorf("%v", got)
+	}
+}

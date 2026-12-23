@@ -1,0 +1,107 @@
+// Command iaa starts Codex in an isolated container.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"sort"
+	"syscall"
+
+	"iaa/internal/config"
+	"iaa/internal/session"
+)
+
+const usage = `usage:
+  iaa run <config.toml>     start Codex in an isolated environment
+  iaa check <config.toml>   validate a config and show what it allows
+  iaa clean                 remove leftovers of crashed sessions
+`
+
+// Below this, the tool list and one page snapshot barely fit.
+const minContext = 16384
+
+func main() {
+	err := run(os.Args[1:])
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() > 0 {
+		os.Exit(exit.ExitCode())
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "iaa:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	// Ctrl-C belongs to Codex, which receives it through the terminal.
+	signal.Ignore(os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+
+	switch {
+	case len(args) == 1 && args[0] == "clean":
+		ids, err := session.Clean(ctx)
+		fmt.Printf("removed %d session(s)\n", len(ids))
+		return err
+	case len(args) == 2 && args[0] == "check":
+		c, err := config.Load(args[1])
+		if err != nil {
+			return err
+		}
+		describe(c)
+		return nil
+	case len(args) == 2 && args[0] == "run":
+		c, err := config.Load(args[1])
+		if err != nil {
+			return err
+		}
+		if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+			return errors.New("run needs a terminal")
+		}
+		return session.Run(ctx, session.Options{
+			Config: c, Command: []string{"codex"}, TTY: true,
+			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+			Ready: func(i session.Info) {
+				fmt.Printf("Browser view: %s\nLog:          %s\n", i.ViewerURL, i.LogPath)
+				switch {
+				case i.ContextLength == 0:
+					fmt.Println("Note: the model's context length is unknown; set context_window in [llm] if long sessions fail.")
+				case i.ContextLength < minContext:
+					fmt.Printf("Warning: the model is loaded with a context of only %d tokens. Load it with %d or more, or pages may not fit.\n", i.ContextLength, 2*minContext)
+				}
+				fmt.Println("Checking the isolation...")
+			},
+		})
+	}
+	fmt.Fprint(os.Stderr, usage)
+	os.Exit(2)
+	return nil
+}
+
+func describe(c *config.Config) {
+	fmt.Printf("LLM: %s at %s\nURLs:\n", c.LLM.Model, c.LLM.BaseURL)
+	for _, u := range c.Browser.AllowedURLs {
+		fmt.Println("  " + u)
+	}
+	modes := c.ToolModes()
+	names := make([]string, 0, len(modes))
+	for n := range modes {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	fmt.Println("Browser tools:")
+	for _, n := range names {
+		fmt.Printf("  %-34s %s\n", n, modes[n])
+	}
+	fmt.Println("Codex built-in tools:")
+	if len(c.Tools.Builtin.Allow) == 0 {
+		fmt.Println("  none")
+	}
+	for _, n := range c.Tools.Builtin.Allow {
+		fmt.Println("  " + n)
+	}
+}

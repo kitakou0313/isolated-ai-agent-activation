@@ -1,0 +1,75 @@
+package policy
+
+import (
+	"net/url"
+	"testing"
+)
+
+func TestParsePatternRejects(t *testing.T) {
+	for _, s := range []string{
+		"https://*/*", "*://example.com/*", "https://*.com/*x?", "https://*.localhost/*", "https://*com/*",
+		"https://ex*mple.com/*", "https://example.com", "example.com/*", "file:///etc/*", "https://example.com:*/*",
+		"https://localhost/*", "http://127.0.0.1/*", "http://127.0.0.2:80/*", "https://example.com/:id", "https://example.com/(.*)",
+		"https://user@example.com/*", "https://EXAMPLE.com/*", "https://[::1]/*", "https:///*", "https://a..b/*", "",
+	} {
+		if _, err := ParsePattern(s); err == nil {
+			t.Errorf("%q was accepted", s)
+		}
+	}
+}
+
+func TestMatchURL(t *testing.T) {
+	for _, c := range []struct {
+		pattern, url string
+		want         bool
+	}{
+		{"https://example.com/docs/*", "https://example.com/docs/a?q=1", true},
+		{"https://example.com/docs/*", "https://example.com/docs", false},
+		{"https://example.com/docs/*", "https://example.com/private", false},
+		{"https://example.com/docs/*", "http://example.com/docs/a", false},
+		{"https://example.com/docs/*", "https://example.com:8443/docs/a", false},
+		{"https://example.com/docs/*", "https://example.com.evil.test/docs/a", false},
+		{"https://example.com/docs/*", "https://evil.test/https://example.com/docs/a", false},
+		{"https://example.com/docs/*", "https://example.com@evil.test/docs/a", false},
+		{"https://*.example.com/*", "https://a.b.example.com/", true},
+		{"https://*.example.com/*", "https://example.com/", false},
+		{"https://*.example.com/*", "https://badexample.com/", false},
+		{"http://host.docker.internal:3000/*", "http://host.docker.internal:3000/x", true},
+		{"https://example.com/a.c", "https://example.com/abc", false},
+	} {
+		p, err := ParsePattern(c.pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := url.Parse(c.url)
+		if got := p.MatchURL(u); got != c.want {
+			t.Errorf("%s vs %s = %v", c.pattern, c.url, got)
+		}
+	}
+}
+
+func TestDangerousToolsCannotBeAllowed(t *testing.T) {
+	base := Policy{LLMBaseURL: "http://x/v1", Model: "m", AllowedURLs: []string{"https://example.com/*"}}
+	if err := base.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"evaluate_script", "set_logpoints", "open_devtools", "upload_file", "mock_network", "install_extension", "nonsense"} {
+		p := base
+		p.BrowserTools = []string{n}
+		if p.Validate() == nil {
+			t.Errorf("browser tool %s accepted", n)
+		}
+	}
+	for _, n := range []string{"exec_command", "shell", "apply_patch", "view_image", "web_search", "spawn_agent"} {
+		p := base
+		p.BuiltinTools = []string{n}
+		if p.Validate() == nil {
+			t.Errorf("built-in tool %s accepted", n)
+		}
+	}
+	// A tool allowed in the browser is not allowed under another namespace.
+	base.BrowserTools = []string{"click"}
+	if base.AllowsTool("", "click") || base.AllowsTool("mcp__other", "click") || !base.AllowsTool(MCPNamespace, "click") {
+		t.Error("namespace is not respected")
+	}
+}

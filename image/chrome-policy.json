@@ -1,0 +1,24 @@
+{
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "BackgroundModeEnabled": false,
+  "BrowserSignin": 0,
+  "BuiltInDnsClientEnabled": false,
+  "ComponentUpdatesEnabled": false,
+  "DefaultBrowserSettingEnabled": false,
+  "DefaultSearchProviderEnabled": false,
+  "DnsOverHttpsMode": "off",
+  "MetricsReportingEnabled": false,
+  "NetworkPredictionOptions": 2,
+  "NewTabPageLocation": "about:blank",
+  "PasswordManagerEnabled": false,
+  "PromotionsEnabled": false,
+  "SearchSuggestEnabled": false,
+  "SyncDisabled": true,
+  "TranslateEnabled": false,
+  "URLBlocklist": [
+    "file://*",
+    "javascript://*",
+    "view-source:*"
+  ]
+}
