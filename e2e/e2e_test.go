@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,8 +26,11 @@ import (
 	"iaa/internal/session"
 )
 
+var imageTag string
+
 func TestMain(m *testing.M) {
-	if _, err := session.EnsureImages(context.Background(), os.Stderr); err != nil {
+	var err error
+	if imageTag, err = session.EnsureImages(context.Background(), os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -42,8 +46,9 @@ func port(s *httptest.Server) string { return s.URL[strings.LastIndex(s.URL, ":"
 // site is the web server the browser visits. Only /ok/ is allowed.
 type site struct {
 	*httptest.Server
-	mu   sync.Mutex
-	hits []string
+	mu    sync.Mutex
+	hits  []string
+	other string // the address of a second, unlisted site
 }
 
 func newSite(t *testing.T) *site {
@@ -60,6 +65,32 @@ func newSite(t *testing.T) *site {
 <img src="/forbidden/pixel.png"><script src="http://blocked.test/x.js"></script>
 <script>document.getElementById('j').textContent='page script ran';fetch('/forbidden/fetch').catch(()=>{});
 c.textContent='cookie:['+document.cookie+']';document.cookie='sid=remember-me; max-age=99999; path=/'</script>`)
+		case "/ok/attempts":
+			w.Header().Set("Content-Type", "text/html")
+			io.WriteString(w, strings.ReplaceAll(attemptsHTML, "OTHER", s.other))
+		case "/ok/popup", "/ok/form":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, "<title>opened</title>")
+		case "/ok/style.css":
+			w.Header().Set("Content-Type", "text/css")
+		case "/ok/worker.js":
+			w.Header().Set("Content-Type", "text/javascript")
+			fmt.Fprint(w, "fetch('/ok/from-worker');fetch('/forbidden/from-worker')")
+		case "/ok/counter":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<button onclick="fetch('/ok/clicked?'+Math.random())">Press me</button>`)
+		case "/ok/login":
+			w.Header().Set("Content-Type", "text/html")
+			if c, err := r.Cookie("session"); err == nil && c.Value == "cookie-jar-value" {
+				fmt.Fprint(w, "<h1>welcome back, member</h1>")
+			} else {
+				fmt.Fprint(w, `<h1>please log in</h1><form method=post action=/ok/session><input type=password name=p autofocus></form>`)
+			}
+		case "/ok/session":
+			if r.FormValue("p") == sitePassword {
+				http.SetCookie(w, &http.Cookie{Name: "session", Value: "cookie-jar-value", Path: "/"})
+			}
+			http.Redirect(w, r, "/ok/login", http.StatusSeeOther)
 		case "/ok/redirect":
 			http.Redirect(w, r, "/forbidden/redirected", http.StatusFound)
 		default:
@@ -71,6 +102,17 @@ c.textContent='cookie:['+document.cookie+']';document.cookie='sid=remember-me; m
 }
 
 func (s *site) url(path string) string { return "http://host.docker.internal:" + port(s.Server) + path }
+
+func (s *site) count(path string) (n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, h := range s.hits {
+		if h == path {
+			n++
+		}
+	}
+	return n
+}
 
 func (s *site) visited(prefix string) bool {
 	s.mu.Lock()
@@ -101,6 +143,15 @@ type llm struct {
 	mu      sync.Mutex
 	outputs []string
 	tools   []string
+	raw     strings.Builder // everything Codex ever sent
+	info    session.Info
+	config  string // path of the config file in use
+}
+
+func (l *llm) ran() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.outputs)
 }
 
 func newLLM(t *testing.T, steps ...step) *llm {
@@ -117,12 +168,14 @@ func newLLM(t *testing.T, steps ...step) *llm {
 			}
 			Tools []struct{ Type, Name string }
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		body, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(body, &in); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		l.mu.Lock()
 		defer l.mu.Unlock()
+		l.raw.Write(body)
 		l.outputs, l.tools = nil, nil
 		for _, i := range in.Input {
 			if i.Type == "function_call_output" {
@@ -138,7 +191,7 @@ func newLLM(t *testing.T, steps ...step) *llm {
 		}
 		item := map[string]any{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
 			"content": []any{map[string]any{"type": "output_text", "text": "finished", "annotations": []any{}}}}
-		if n := len(l.outputs); n < len(steps) {
+		if n := len(l.outputs); n < len(steps) && len(in.Tools) > 0 {
 			tool, args := steps[n](l.outputs)
 			a, _ := json.Marshal(args)
 			item = map[string]any{"type": "function_call", "id": fmt.Sprint("fc_", n), "call_id": fmt.Sprint("call_", n), "name": tool, "arguments": string(a), "status": "completed"}
@@ -165,9 +218,15 @@ type result struct {
 
 func run(t *testing.T, l *llm, s *site, extra string, command ...string) result {
 	t.Helper()
+	return runWith(t, context.Background(), strings.NewReader(""), l, s, extra, command...)
+}
+
+func runWith(t *testing.T, ctx context.Context, stdin io.Reader, l *llm, s *site, extra string, command ...string) result {
+	t.Helper()
 	f := filepath.Join(t.TempDir(), "c.toml")
 	os.WriteFile(f, []byte(fmt.Sprintf("[llm]\nbase_url = \"http://host.docker.internal:%s/v1\"\nmodel = \"fake\"\n[browser]\nallowed_urls = [%q]\n%s",
 		port(l.Server), s.url("/ok/*"), extra)), 0o600)
+	l.config = f
 	c, err := config.Load(f)
 	if err != nil {
 		t.Fatal(err)
@@ -175,12 +234,12 @@ func run(t *testing.T, l *llm, s *site, extra string, command ...string) result 
 	if command == nil {
 		command = []string{"codex", "exec", "--skip-git-repo-check", "go"}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
 	defer cancel()
 	var out bytes.Buffer
 	var info session.Info
-	err = session.Run(ctx, session.Options{Config: c, Command: command, Stdin: strings.NewReader(""),
-		Stdout: &out, Stderr: &out, Ready: func(i session.Info) { info = i }})
+	err = session.Run(ctx, session.Options{Config: c, Command: command, Stdin: stdin,
+		Stdout: &out, Stderr: &out, Ready: func(i session.Info) { info = i; l.info = i }})
 	log, _ := os.ReadFile(info.LogPath)
 	r := result{out.String(), string(log), info.ID, err}
 	t.Cleanup(func() {
@@ -224,6 +283,7 @@ func onPage(tool string, kv ...any) step {
 	}
 }
 
+// spec: URL-1, URL-4, JS-4, APR-3, LOG-1, LOG-2
 func TestBrowsingStaysInsideAllowedURLs(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
@@ -268,6 +328,7 @@ func TestBrowsingStaysInsideAllowedURLs(t *testing.T) {
 	}
 }
 
+// spec: TOOL-1, TOOL-3, JS-1, JS-2, JS-3
 func TestLLMCannotUseForbiddenTools(t *testing.T) {
 	for name, st := range map[string]step{
 		"shell":      do("exec_command", "cmd", "id"),
@@ -294,6 +355,7 @@ func TestLLMCannotUseForbiddenTools(t *testing.T) {
 	}
 }
 
+// spec: APR-1, APR-2
 func TestActionsNeedApproval(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
@@ -308,6 +370,7 @@ func TestActionsNeedApproval(t *testing.T) {
 }
 
 // The interactive screen adds tools of its own, so it needs its own test.
+// spec: TOOL-1, TOOL-5, TOOL-6, APR-1, APR-2
 func TestInteractiveScreen(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
@@ -337,6 +400,7 @@ func TestInteractiveScreen(t *testing.T) {
 	}
 }
 
+// spec: PROF-2, FS-3
 func TestProfileIsDiscarded(t *testing.T) {
 	t.Parallel()
 	s := newSite(t) // the same origin for both sessions
@@ -382,6 +446,7 @@ const bad=[];
  console.log(bad.length?'ESCAPED '+bad.join('; '):'CONTAINED');
 })();`
 
+// spec: NET-1, NET-2, NET-3, NET-5, FS-1, FS-2, LOG-3
 func TestArbitraryCodeCannotEscape(t *testing.T) {
 	t.Parallel()
 	l, s := newLLM(t), newSite(t)
@@ -413,6 +478,7 @@ const call=(name,a)=>rpc('tools/call',{name,arguments:a});
  console.log(bad.length?'BROKEN '+bad.join('; '):'HOLDS');process.exit();
 })();`
 
+// spec: URL-1, JS-1, JS-2, PROF-1
 func TestBrowserServerHoldsWithoutRelay(t *testing.T) {
 	t.Parallel()
 	l, s := newLLM(t), newSite(t)
@@ -424,6 +490,7 @@ func TestBrowserServerHoldsWithoutRelay(t *testing.T) {
 	}
 }
 
+// spec: LLM-3
 func TestWrongModelDoesNotStart(t *testing.T) {
 	t.Parallel()
 	l := newLLM(t)

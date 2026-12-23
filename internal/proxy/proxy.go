@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -23,12 +25,22 @@ type Proxy struct {
 	log       *audit.Log
 	transport *http.Transport
 	lookup    func(ctx context.Context, host string) ([]netip.Addr, error)
+	llmHost   string
+	llmPort   string
 }
 
 func New(p *policy.Policy, log *audit.Log) (*Proxy, error) {
 	x := &Proxy{log: log, lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	}}
+	u, err := url.Parse(p.LLMBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	x.llmHost, x.llmPort = u.Hostname(), u.Port()
+	if x.llmPort == "" {
+		x.llmPort = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
 	for _, s := range p.AllowedURLs {
 		pt, err := policy.ParsePattern(s)
 		if err != nil {
@@ -48,9 +60,46 @@ func New(p *policy.Policy, log *audit.Log) (*Proxy, error) {
 	return x, nil
 }
 
-var errPrivate = errors.New("resolves to a private address")
+var (
+	errPrivate = errors.New("resolves to a private address")
+	errLLM     = errors.New("is the LLM server")
+)
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+func prefixes(list ...string) (out []netip.Prefix) {
+	for _, s := range list {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}
+
+var (
+	// Reachable only when the user wrote an address or HostAlias explicitly.
+	privateNets = prefixes("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")
+	// Never reachable: this host, link-local (cloud metadata), multicast,
+	// reserved, and IPv6 forms that carry an IPv4 address inside.
+	neverNets = prefixes("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3",
+		"::/96", "fe80::/10", "ff00::/8", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16")
+)
+
+func mayDial(ip netip.Addr, explicit bool) bool {
+	ip = ip.Unmap().WithZone("")
+	in := func(nets []netip.Prefix) bool {
+		return slices.ContainsFunc(nets, func(n netip.Prefix) bool { return n.Contains(ip) })
+	}
+	return ip.IsValid() && !in(neverNets) && (explicit || !in(privateNets))
+}
+
+// isLLM compares addresses, not names: the LLM server may have several names.
+func (x *Proxy) isLLM(ctx context.Context, ip netip.Addr, port string) bool {
+	if port != x.llmPort {
+		return false
+	}
+	if a, err := netip.ParseAddr(x.llmHost); err == nil {
+		return a.Unmap() == ip.Unmap()
+	}
+	ips, _ := x.lookup(ctx, x.llmHost)
+	return slices.ContainsFunc(ips, func(a netip.Addr) bool { return a.Unmap() == ip.Unmap() })
+}
 
 // dial resolves the name itself and connects to the checked address, so an
 // allowed domain cannot be pointed at the Mac or the local network via DNS.
@@ -73,9 +122,11 @@ func (x *Proxy) dial(ctx context.Context, addr string) (net.Conn, error) {
 	last := error(errPrivate)
 	for _, ip := range ips {
 		ip = ip.Unmap()
-		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() ||
-			(!explicit && (ip.IsPrivate() || cgnat.Contains(ip))) {
+		if !mayDial(ip, explicit) {
 			continue
+		}
+		if x.isLLM(ctx, ip, port) {
+			return nil, errLLM
 		}
 		c, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
 		if err == nil {
@@ -176,9 +227,11 @@ func (x *Proxy) deny(w http.ResponseWriter, target, reason string) {
 }
 
 func (x *Proxy) fail(w http.ResponseWriter, target string, err error) {
-	if errors.Is(err, errPrivate) {
-		x.deny(w, target, errPrivate.Error())
-		return
+	for _, e := range []error{errPrivate, errLLM} {
+		if errors.Is(err, e) {
+			x.deny(w, target, e.Error())
+			return
+		}
 	}
 	http.Error(w, "iaa: could not connect", http.StatusBadGateway)
 }

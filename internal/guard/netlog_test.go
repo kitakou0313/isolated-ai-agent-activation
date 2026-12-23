@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// spec: URL-4
 func TestBlockedHosts(t *testing.T) {
 	in := `{"constants":{"x":"` + strings.Repeat("y", 2<<20) + `"},
 "events": [

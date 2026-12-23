@@ -39,6 +39,8 @@ agentコンテナ（外部へ直接出られない）     gatewayコンテナ
 
 起動のたびに、コンテナの中から実際に抜け出そうとする簡易チェックを行い、1つでも失敗すれば起動しません。
 
+詳しい要件は [docs/spec.md](docs/spec.md) を参照してください。
+
 ### 保証しないこと
 
 - カーネルの脆弱性などを使った、コンテナからの脱出
@@ -53,9 +55,13 @@ agentコンテナ（外部へ直接出られない）     gatewayコンテナ
 
 ## テスト
 
+保証する内容は [docs/spec.md](docs/spec.md) に、番号付きの要件として書いてあります。
+
 ```sh
-go test ./internal/...                       # 単体テスト
-go test -tags e2e -count=1 -parallel 4 ./e2e # 実際のコンテナで制限を破ろうとするテスト
+go test ./...                                      # 単体テスト、プロパティベーステスト、仕様との対応の検査
+go test ./internal/... -count=1 -rapid.checks=20000 # プロパティごとのケース数を増やす（初期値は100）
+go test -tags e2e -count=1 -parallel 4 ./e2e       # 実際のコンテナで制限を破ろうとするテスト
 ```
 
-`image/Dockerfile` のCodex、Chrome、MCPサーバーのバージョンは固定しています。上げるときは必ずe2eテストを実行してください。
+- 要件を追加したら、それを確かめるテストの直前に `// spec: <番号>` と書きます。対応するテストのない要件があると `go test .` が失敗します。
+- `image/Dockerfile` のCodex、Chrome、MCPサーバーのバージョンは固定しています。上げるときは必ずe2eテストを実行してください。

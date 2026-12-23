@@ -5,12 +5,15 @@ import (
 	"testing"
 )
 
+// spec: URL-2, CFG-1
 func TestParsePatternRejects(t *testing.T) {
 	for _, s := range []string{
 		"https://*/*", "*://example.com/*", "https://*.com/*x?", "https://*.localhost/*", "https://*com/*",
 		"https://ex*mple.com/*", "https://example.com", "example.com/*", "file:///etc/*", "https://example.com:*/*",
 		"https://localhost/*", "http://127.0.0.1/*", "http://127.0.0.2:80/*", "https://example.com/:id", "https://example.com/(.*)",
 		"https://user@example.com/*", "https://EXAMPLE.com/*", "https://[::1]/*", "https:///*", "https://a..b/*", "",
+		"https://example.com/a/../b", "https://example.com/%2E%2e/*", "http://127.1/*", "http://0x7f.1/*", "http://2130706433/*", "http://127.0.0.01/*", "https://*.1/*",
+		"https://example.com/.", "https://example.com/..*", "https://example.com/a/.*", "https://example.com/^a", "https://example.com/a|b", "https://example.com/é",
 	} {
 		if _, err := ParsePattern(s); err == nil {
 			t.Errorf("%q was accepted", s)
@@ -18,6 +21,7 @@ func TestParsePatternRejects(t *testing.T) {
 	}
 }
 
+// spec: URL-1, URL-3
 func TestMatchURL(t *testing.T) {
 	for _, c := range []struct {
 		pattern, url string
@@ -48,6 +52,7 @@ func TestMatchURL(t *testing.T) {
 	}
 }
 
+// spec: TOOL-4, JS-1
 func TestDangerousToolsCannotBeAllowed(t *testing.T) {
 	base := Policy{LLMBaseURL: "http://x/v1", Model: "m", AllowedURLs: []string{"https://example.com/*"}}
 	if err := base.Validate(); err != nil {

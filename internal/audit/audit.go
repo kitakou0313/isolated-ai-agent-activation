@@ -21,10 +21,10 @@ type Log struct {
 	mu sync.Mutex
 	w  io.Writer
 	// Repeated network entries are dropped for a minute: pages retry a lot.
-	recent map[string]time.Time
+	recent map[Entry]time.Time // the key has no Time
 }
 
-func New(w io.Writer) *Log { return &Log{w: w, recent: map[string]time.Time{}} }
+func New(w io.Writer) *Log { return &Log{w: w, recent: map[Entry]time.Time{}} }
 
 func (l *Log) write(component, action, target, reason string) {
 	if len(target) > 200 {
@@ -35,7 +35,7 @@ func (l *Log) write(component, action, target, reason string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if component == "network" || component == "browser" {
-		key := component + action + target + reason
+		key := Entry{"", component, action, target, reason}
 		if now.Sub(l.recent[key]) < time.Minute {
 			return
 		}

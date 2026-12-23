@@ -395,7 +395,7 @@ func checkItem(v any, tools map[string]toolID, complete bool) (*toolID, *blocked
 			delete(m, "namespace")
 		}
 		if complete && id.namespace == policy.MCPNamespace {
-			if why := checkArguments(m["arguments"]); why != "" {
+			if why := CheckArguments(m["arguments"]); why != "" {
 				return nil, &blocked{"tool", id.String(), why}
 			}
 		}
@@ -405,9 +405,9 @@ func checkItem(v any, tools map[string]toolID, complete bool) (*toolID, *blocked
 	}
 }
 
-// checkArguments refuses the ways a permitted tool could carry JavaScript. The
+// CheckArguments refuses the ways a permitted tool could carry JavaScript. The
 // MCP server refuses them too; this is the layer the LLM cannot influence.
-func checkArguments(v any) string {
+func CheckArguments(v any) string {
 	s, _ := v.(string)
 	if strings.TrimSpace(s) == "" {
 		return ""

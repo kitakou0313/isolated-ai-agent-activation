@@ -16,7 +16,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"iaa"
@@ -24,7 +26,10 @@ import (
 	"iaa/internal/guard"
 )
 
-const label = "dev.iaa.session"
+const (
+	label    = "dev.iaa.session"
+	pidLabel = "dev.iaa.pid" // the iaa process that owns the session
+)
 
 type Options struct {
 	Config *config.Config
@@ -74,17 +79,17 @@ func Run(ctx context.Context, o Options) (err error) {
 		return err
 	}
 
-	lab := label + "=" + id
-	if _, err := docker(ctx, "network", "create", "--label", lab, "--internal",
+	lab, pid := label+"="+id, pidLabel+"="+strconv.Itoa(os.Getpid())
+	if _, err := docker(ctx, "network", "create", "--label", lab, "--label", pid, "--internal",
 		"-o", "com.docker.network.bridge.inhibit_ipv4=true", name+"-internal"); err != nil {
 		return err
 	}
-	if _, err := docker(ctx, "network", "create", "--label", lab, name+"-external"); err != nil {
+	if _, err := docker(ctx, "network", "create", "--label", lab, "--label", pid, name+"-external"); err != nil {
 		return err
 	}
 
 	pol, _ := json.Marshal(o.Config.Policy())
-	hardening := []string{"--label", lab, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges"}
+	hardening := []string{"--label", lab, "--label", pid, "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges"}
 	args := append([]string{"create", "--name", name + "-gateway", "--network", name + "-external",
 		"--add-host=host.docker.internal:host-gateway", "-p", "127.0.0.1::6080",
 		"--pids-limit=256", "--memory=512m",
@@ -200,35 +205,35 @@ func remove(id string) error {
 	return errors.Join(errs...)
 }
 
-// Clean removes what crashed sessions left behind. Sessions whose agent is
-// still running are left alone.
+// Clean removes what crashed sessions left behind. A session belongs to a
+// crashed one when the iaa process that created it is gone.
 func Clean(ctx context.Context) ([]string, error) {
-	format := `{{.Label "` + label + `"}}`
-	all := map[string]bool{}
+	format := fmt.Sprintf(`{{.Label %q}} {{.Label %q}}`, label, pidLabel)
+	dead := map[string]bool{}
 	for _, args := range [][]string{{"ps", "-a"}, {"network", "ls"}} {
 		out, err := docker(ctx, append(args, "--filter", "label="+label, "--format", format)...)
 		if err != nil {
 			return nil, err
 		}
-		for _, id := range strings.Fields(out) {
-			all[id] = true
+		for _, line := range strings.Split(out, "\n") {
+			if f := strings.Fields(line); len(f) == 2 && !alive(f[1]) {
+				dead[f[0]] = true
+			}
 		}
 	}
-	out, err := docker(ctx, "ps", "--filter", "label="+label, "--filter", "name=-agent$", "--format", format)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range strings.Fields(out) {
-		delete(all, id)
-	}
 	var removed []string
-	for id := range all {
+	for id := range dead {
 		if err := remove(id); err != nil {
 			return removed, err
 		}
 		removed = append(removed, id)
 	}
 	return removed, nil
+}
+
+func alive(pid string) bool {
+	n, err := strconv.Atoi(pid)
+	return err != nil || n <= 0 || !errors.Is(syscall.Kill(n, 0), syscall.ESRCH)
 }
 
 // EnsureImages builds both images unless this exact version already exists.

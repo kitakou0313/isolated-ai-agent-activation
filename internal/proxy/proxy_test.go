@@ -47,6 +47,7 @@ func raw(t *testing.T, addr, req string) int {
 	return res.StatusCode
 }
 
+// spec: NET-3, NET-4, LOG-1, LOG-2
 func TestDenied(t *testing.T) {
 	dns := map[string]string{
 		"rebind.test": "192.168.1.1", "loop.test": "127.0.0.1", "meta.test": "169.254.169.254",

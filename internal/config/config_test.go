@@ -23,6 +23,7 @@ func load(t *testing.T, s string) (*Config, error) {
 	return Load(p)
 }
 
+// spec: CFG-1, URL-2, NET-5, TOOL-4
 func TestRejects(t *testing.T) {
 	for name, s := range map[string]string{
 		"empty":             "",
@@ -46,6 +47,7 @@ func TestRejects(t *testing.T) {
 	}
 }
 
+// spec: TOOL-5, APR-3
 func TestToolsAndCodexConfig(t *testing.T) {
 	c, err := load(t, valid+"[tools.browser]\nclick = \"auto\"\ndrag = \"deny\"\nlist_console_messages = \"prompt\"\n[tools.builtin]\nallow = [\"update_plan\"]\n")
 	if err != nil {

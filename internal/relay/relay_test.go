@@ -56,6 +56,7 @@ func request(tools string) string {
 	return `{"model":"m","stream":true,"input":[],"tools":[` + tools + `]}`
 }
 
+// spec: LLM-1, LLM-2, TOOL-2
 func TestRequestRefused(t *testing.T) {
 	e := start(t)
 	for name, body := range map[string]string{
@@ -88,6 +89,7 @@ func TestRequestRefused(t *testing.T) {
 	}
 }
 
+// spec: TOOL-2
 func TestRequestFlattened(t *testing.T) {
 	e := start(t, `{"type":"response.completed","response":{"output":[]}}`)
 	code, _ := e.post(t, `{"model":"m","stream":true,"client_metadata":{"id":"secret"},"tools":[{"type":"function","name":"read_mcp_resource"},`+chrome+`],
@@ -119,6 +121,7 @@ func TestToolResultsSimplified(t *testing.T) {
 	}
 }
 
+// spec: URL-4
 func TestBlockedHostsExplained(t *testing.T) {
 	e := start(t)
 	out := func(id string) string {
@@ -155,6 +158,7 @@ func call(typ, name, args string) string {
 	return fmt.Sprintf(`{"type":"response.output_item.%s","item":{"type":"function_call","call_id":"c","name":%q,"arguments":%s}}`, typ, name, a)
 }
 
+// spec: TOOL-3, JS-2, JS-3, LOG-2
 func TestResponseChecked(t *testing.T) {
 	for name, c := range map[string]struct {
 		event string

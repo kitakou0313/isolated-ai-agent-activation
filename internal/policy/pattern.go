@@ -22,6 +22,12 @@ type Pattern struct {
 	path     *regexp.Regexp
 }
 
+// Browsers rewrite other characters before comparing, so a pattern with them
+// would mean something else to Chrome than to the proxy.
+var pathRE = regexp.MustCompile("^[a-zA-Z0-9/*._~%!$&',;=@-]+$")
+
+var numberRE = regexp.MustCompile(`^([0-9]+|0x[0-9a-f]*)$`)
+
 var hostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
 
 // ParsePattern parses one allowed_urls entry.
@@ -38,8 +44,14 @@ func ParsePattern(s string) (*Pattern, error) {
 		return bad(`needs a path, for example "/*"`)
 	}
 	path = "/" + path
-	if strings.ContainsAny(path, `?#:(){}+\ `) {
-		return bad(`the path may not contain any of ? # : ( ) { } + \ or spaces; only * is special`)
+	if !pathRE.MatchString(path) {
+		return bad(`the path may only contain letters, digits and / * - . _ ~ % ! $ & ' , ; = @ (percent-encode others)`)
+	}
+	// URLPattern resolves these even when a "*" follows, as in "/..*".
+	for _, seg := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '*' }) {
+		if s := strings.ReplaceAll(strings.ToLower(seg), "%2e", "."); s == "." || s == ".." {
+			return bad(`the path may not contain "." or ".." segments, not even next to *`)
+		}
 	}
 	p := &Pattern{Raw: s, Scheme: scheme, Port: 443}
 	if scheme == "http" {
@@ -60,6 +72,11 @@ func ParsePattern(s string) (*Pattern, error) {
 	}
 	if !hostRE.MatchString(host) || strings.Contains(host, "..") {
 		return bad("the host must be a lowercase ASCII name (use punycode for others)")
+	}
+	// Browsers read any host ending in a number as an IPv4 address: 127.1 and
+	// 0x7f.1 are both 127.0.0.1. Accept only the ordinary notation.
+	if last := host[strings.LastIndex(host, ".")+1:]; numberRE.MatchString(last) && net.ParseIP(host) == nil {
+		return bad("write IP addresses in full, as in 192.168.0.1")
 	}
 	if p.Wildcard && (!strings.Contains(host, ".") || net.ParseIP(host) != nil) {
 		return bad("the wildcard is too broad")
@@ -93,7 +110,10 @@ func (p *Pattern) MatchURL(u *url.URL) bool {
 	if s := u.Port(); s != "" {
 		port, _ = strconv.Atoi(s)
 	}
-	path := u.EscapedPath()
+	path := u.RawPath // as received; EscapedPath may re-encode it
+	if path == "" {
+		path = u.EscapedPath()
+	}
 	if path == "" {
 		path = "/"
 	}
