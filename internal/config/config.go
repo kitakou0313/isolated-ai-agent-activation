@@ -1,22 +1,29 @@
 // Package config reads the user's TOML file and turns it into the gateway
-// policy and Codex's own configuration.
+// policy and the agent's own configuration.
 package config
 
 import (
-	"bytes"
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 	"golang.org/x/net/publicsuffix"
 
+	"iaa/internal/agent"
 	"iaa/internal/policy"
 )
 
+// modeDeny takes a tool off the list, whichever agent is used.
+const modeDeny = "deny"
+
 type Config struct {
+	Agent struct {
+		Name string `toml:"name"`
+	} `toml:"agent"`
 	LLM struct {
 		BaseURL       string `toml:"base_url"`
 		Model         string `toml:"model"`
@@ -47,6 +54,10 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) validate() error {
+	rules, ok := policy.Agents[c.Agent.Name]
+	if !ok {
+		return fmt.Errorf("[agent] name = %q: use %s", c.Agent.Name, strings.Join(policy.AgentNames(), " or "))
+	}
 	if c.LLM.BaseURL == "" || c.LLM.Model == "" {
 		return fmt.Errorf("[llm] needs both base_url and model")
 	}
@@ -89,15 +100,13 @@ func (c *Config) validate() error {
 		if _, ok := policy.BrowserTools[name]; !ok {
 			return fmt.Errorf("[tools.browser] %q can never be allowed", name)
 		}
-		switch mode {
-		case policy.ModeApprove, policy.ModePrompt, policy.ModeWrites, policy.ModeAuto, "deny":
-		default:
-			return fmt.Errorf("[tools.browser] %s = %q: use approve, prompt, writes, auto or deny", name, mode)
+		if mode != modeDeny && !slices.Contains(rules.Modes, mode) {
+			return fmt.Errorf("[tools.browser] %s = %q: %s supports %s and %s", name, mode, rules.Title, strings.Join(rules.Modes, ", "), modeDeny)
 		}
 	}
 	for _, name := range c.Tools.Builtin.Allow {
-		if !policy.BuiltinTools[name] {
-			return fmt.Errorf("[tools.builtin] %q can never be allowed", name)
+		if !slices.Contains(rules.Builtin, name) {
+			return fmt.Errorf("[tools.builtin] %q can never be allowed for %s", name, rules.Title)
 		}
 	}
 	return nil
@@ -112,7 +121,7 @@ func (c *Config) ToolModes() map[string]string {
 		}
 	}
 	for name, mode := range c.Tools.Browser {
-		if mode == "deny" {
+		if mode == modeDeny {
 			delete(m, name)
 		} else {
 			m[name] = mode
@@ -123,6 +132,7 @@ func (c *Config) ToolModes() map[string]string {
 
 func (c *Config) Policy() *policy.Policy {
 	p := &policy.Policy{
+		Agent:        c.Agent.Name,
 		LLMBaseURL:   c.LLM.BaseURL,
 		Model:        c.LLM.Model,
 		AllowedURLs:  c.Browser.AllowedURLs,
@@ -135,72 +145,16 @@ func (c *Config) Policy() *policy.Policy {
 	return p
 }
 
-// Features switched off in Codex. The relay is what guarantees that no other
-// tool gets through; this keeps Codex from offering them to begin with.
-var disabledFeatures = []string{
-	"apps", "browser_use", "browser_use_external", "browser_use_full_cdp_access",
-	"code_mode_host", "computer_use", "daemon_auto_start", "daemon_updates",
-	"enable_request_compression", "external_agent_memory_import", "goals", "hooks",
-	"image_generation", "in_app_browser", "in_app_updates", "memories", "multi_agent_v2",
-	"plugin_sharing", "plugins", "remote_plugin", "shell_snapshot", "shell_tool",
-	"skill_mcp_dependency_install", "sleep_tool", "statsig_gates", "tool_suggest",
-	"unified_exec", "unified_exec_tty", "view_image", "workspace_dependencies",
-}
-
-// CodexTOML renders config.toml for the Codex inside the container.
-func (c *Config) CodexTOML(contextWindow int) (string, error) {
-	type m = map[string]any
-	features := m{}
-	for _, f := range disabledFeatures {
-		features[f] = false
+// Launch returns how to start the configured agent. The context window is the
+// one the LLM server reported; the config takes precedence over it.
+func (c *Config) Launch(contextWindow int) (agent.Launch, error) {
+	if c.LLM.ContextWindow > 0 {
+		contextWindow = c.LLM.ContextWindow
 	}
-	allow := map[string]bool{}
-	for _, t := range c.Tools.Builtin.Allow {
-		allow[t] = true
-	}
-	features["default_mode_request_user_input"] = allow["request_user_input"]
-
-	modes, tools, names := c.ToolModes(), m{}, []string{}
-	for name, mode := range modes {
-		names = append(names, name)
-		tools[name] = m{"approval_mode": mode}
-	}
-	sort.Strings(names)
-
-	root := m{
-		"model": c.LLM.Model, "model_provider": "iaa",
-		"approval_policy": "on-request", "sandbox_mode": "read-only", "web_search": "disabled",
-		"check_for_update_on_startup": false, "suppress_unstable_features_warning": true,
-		"model_instructions_file":          "/etc/iaa/instructions.md",
-		"include_permissions_instructions": false, "include_apps_instructions": false,
-		"include_environment_context": false, "project_doc_max_bytes": 0,
-		"analytics": m{"enabled": false}, "feedback": m{"enabled": false},
-		"history": m{"persistence": "none"}, "agents": m{"enabled": false},
-		"skills": m{"include_instructions": false, "bundled": m{"enabled": false}},
-		"tools": m{
-			"update_plan":                     m{"enabled": allow["update_plan"]},
-			"experimental_request_user_input": m{"enabled": allow["request_user_input"]},
-		},
-		"features": features,
-		"projects": m{"/home/agent/work": m{"trust_level": "trusted"}},
-		"model_providers": m{"iaa": m{
-			"name": "iaa relay", "base_url": "http://gateway:8081/v1", "wire_api": "responses",
-			"stream_idle_timeout_ms": 1800000, "stream_max_retries": 2, "supports_websockets": false,
-		}},
-		"mcp_servers": m{"chrome": m{
-			"command": "chrome-devtools-mcp", "args": c.MCPArgs(),
-			"env":           m{"DISPLAY": ":99", "HOME": "/home/agent"},
-			"enabled_tools": names, "tools": tools,
-			"default_tools_approval_mode": "prompt",
-			"required":                    true, "startup_timeout_sec": 60, "tool_timeout_sec": 120,
-		}},
-	}
-	if contextWindow > 0 {
-		root["model_context_window"] = contextWindow
-	}
-	var b bytes.Buffer
-	err := toml.NewEncoder(&b).Encode(root)
-	return b.String(), err
+	return agent.Prepare(c.Agent.Name, agent.Spec{
+		Model: c.LLM.Model, ContextWindow: contextWindow,
+		BrowserTools: c.ToolModes(), BuiltinTools: c.Tools.Builtin.Allow,
+	})
 }
 
 // MCPArgs are the flags for chrome-devtools-mcp.

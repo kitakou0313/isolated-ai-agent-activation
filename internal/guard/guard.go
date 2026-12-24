@@ -1,5 +1,5 @@
 // Package guard is the code that runs inside the containers: the gateway, and
-// the self-check that must pass before Codex starts.
+// the preparations and the self-check that come before the agent starts.
 package guard
 
 import (
@@ -173,8 +173,8 @@ func SelfCheck() error {
 		}},
 		{"no external DNS", noDNS},
 		{"proxy refuses unlisted sites", proxyRefuses},
-		{"relay refuses unlisted tools", func() error { return relayRefuses(p.Model, "iaa_selfcheck") }},
-		{"relay refuses other models", func() error { return relayRefuses("iaa-selfcheck", "") }},
+		{"relay refuses unlisted tools", func() error { return relayRefuses(p.Agent, p.Model, policy.Tool{Name: "iaa_selfcheck"}) }},
+		{"relay refuses other models", func() error { return relayRefuses(p.Agent, "iaa-selfcheck") }},
 		{"no host files or Docker socket", noHostFiles},
 		{"browser tools are as expected", func() error { return checkMCP(p) }},
 	}
@@ -233,14 +233,10 @@ func proxyRefuses() error {
 	return nil
 }
 
-func relayRefuses(model, tool string) error {
-	body := map[string]any{"model": model, "stream": true, "input": []any{}}
-	if tool != "" {
-		body["tools"] = []any{map[string]any{"type": "function", "name": tool}}
-	}
-	b, _ := json.Marshal(body)
+func relayRefuses(agent, model string, tools ...policy.Tool) error {
+	path, body := relay.Probe(agent, model, tools...)
 	res, err := (&http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}).
-		Post("http://gateway:8081/v1/responses", "application/json", bytes.NewReader(b))
+		Post("http://gateway:8081"+path, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -272,16 +268,16 @@ func noHostFiles() error {
 	return nil
 }
 
-// checkMCP starts the browser MCP server exactly as Codex will, and compares
-// the tools it offers with the policy.
+// checkMCP starts the browser MCP server exactly as the agent will, but without
+// the filter in between, and compares the tools it offers with the policy.
 func checkMCP(p *policy.Policy) error {
-	var args []string
-	if err := json.Unmarshal([]byte(os.Getenv("IAA_MCP_ARGS")), &args); err != nil {
-		return fmt.Errorf("IAA_MCP_ARGS: %w", err)
+	b, err := loadBrowser()
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "chrome-devtools-mcp", args...)
+	cmd := exec.CommandContext(ctx, mcpServer, b.Args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	in, _ := cmd.StdinPipe()

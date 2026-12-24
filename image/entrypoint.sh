@@ -1,12 +1,12 @@
 #!/bin/bash
-# Prepares the display, proves the isolation works, then starts Codex.
+# Prepares the display, proves the isolation works, then starts the agent.
 set -euo pipefail
 
-mkdir -p ~/.codex ~/work /tmp/iaa
-printf '%s' "$IAA_CODEX_CONFIG" > ~/.codex/config.toml
+mkdir -p ~/work /tmp/iaa
+iaa-guard install
 printf '%s\n' "$IAA_VNC_PASSWORD" | tigervncpasswd -f > /tmp/iaa/vncpasswd
 chmod 600 /tmp/iaa/vncpasswd
-unset IAA_CODEX_CONFIG IAA_VNC_PASSWORD
+unset IAA_FILES IAA_VNC_PASSWORD
 
 export DISPLAY=:99
 Xtigervnc :99 -geometry 1440x900 -depth 24 -localhost=1 -rfbport 5900 \

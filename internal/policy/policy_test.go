@@ -54,7 +54,7 @@ func TestMatchURL(t *testing.T) {
 
 // spec: TOOL-4, JS-1
 func TestDangerousToolsCannotBeAllowed(t *testing.T) {
-	base := Policy{LLMBaseURL: "http://x/v1", Model: "m", AllowedURLs: []string{"https://example.com/*"}}
+	base := Policy{Agent: Codex, LLMBaseURL: "http://x/v1", Model: "m", AllowedURLs: []string{"https://example.com/*"}}
 	if err := base.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestDangerousToolsCannotBeAllowed(t *testing.T) {
 	}
 	// A tool allowed in the browser is not allowed under another namespace.
 	base.BrowserTools = []string{"click"}
-	if base.AllowsTool("", "click") || base.AllowsTool("mcp__other", "click") || !base.AllowsTool(MCPNamespace, "click") {
+	if base.Allows(Tool{Name: "click"}) || !base.Allows(Tool{Browser: true, Name: "click"}) {
 		t.Error("namespace is not respected")
 	}
 }

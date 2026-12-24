@@ -1,4 +1,4 @@
 # Codex refuses every MCP server that is not listed here, including the
 # "codex_tui" one its own screen adds to manage threads.
 [mcp_servers.chrome.identity]
-command = "chrome-devtools-mcp"
+command = "iaa-guard"

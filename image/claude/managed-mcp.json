@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "chrome": {
+      "type": "stdio",
+      "command": "iaa-guard",
+      "args": ["browser"],
+      "env": { "DISPLAY": ":99", "HOME": "/home/agent" }
+    }
+  }
+}

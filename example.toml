@@ -1,5 +1,8 @@
 # 使用方法: iaa run example.toml
 
+[agent]
+name = "codex" # codex または claude（Claude Code）
+
 [llm]
 base_url = "http://host.docker.internal:1234/v1" # このMacのLM Studio
 model = "qwen3.5-9b-mlx"
@@ -13,10 +16,11 @@ allowed_urls = [
   "https://www.iana.org/*",
 ]
 
-# 省略時は初期値を使用。approve（確認なし）、prompt（毎回確認）、auto、writes、deny（不許可）
+# 省略時は初期値を使用。approve（確認なし）、prompt（毎回確認）、deny（不許可）
+# Codexではautoとwritesも使用可能
 # [tools.browser]
-# click = "auto"
+# click = "approve"
 # list_console_messages = "prompt"
 
 # [tools.builtin]
-# allow = ["update_plan"]
+# allow = ["update_plan"] # Claude Codeでは "TodoWrite" など

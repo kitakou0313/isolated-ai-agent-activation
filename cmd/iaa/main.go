@@ -1,4 +1,4 @@
-// Command iaa starts Codex in an isolated container.
+// Command iaa starts an AI agent in an isolated container.
 package main
 
 import (
@@ -12,11 +12,12 @@ import (
 	"syscall"
 
 	"iaa/internal/config"
+	"iaa/internal/policy"
 	"iaa/internal/session"
 )
 
 const usage = `usage:
-  iaa run <config.toml>     start Codex in an isolated environment
+  iaa run <config.toml>     start the agent in an isolated environment
   iaa check <config.toml>   validate a config and show what it allows
   iaa clean                 remove leftovers of crashed sessions
 `
@@ -37,7 +38,7 @@ func main() {
 }
 
 func run(args []string) error {
-	// Ctrl-C belongs to Codex, which receives it through the terminal.
+	// Ctrl-C belongs to the agent, which receives it through the terminal.
 	signal.Ignore(os.Interrupt)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
@@ -63,7 +64,7 @@ func run(args []string) error {
 			return errors.New("run needs a terminal")
 		}
 		return session.Run(ctx, session.Options{
-			Config: c, Command: []string{"codex"}, TTY: true,
+			Config: c, TTY: true,
 			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 			Ready: func(i session.Info) {
 				fmt.Printf("Browser view: %s\nLog:          %s\n", i.ViewerURL, i.LogPath)
@@ -83,7 +84,8 @@ func run(args []string) error {
 }
 
 func describe(c *config.Config) {
-	fmt.Printf("LLM: %s at %s\nURLs:\n", c.LLM.Model, c.LLM.BaseURL)
+	title := policy.Agents[c.Agent.Name].Title
+	fmt.Printf("Agent: %s\nLLM: %s at %s\nURLs:\n", title, c.LLM.Model, c.LLM.BaseURL)
 	for _, u := range c.Browser.AllowedURLs {
 		fmt.Println("  " + u)
 	}
@@ -97,7 +99,7 @@ func describe(c *config.Config) {
 	for _, n := range names {
 		fmt.Printf("  %-34s %s\n", n, modes[n])
 	}
-	fmt.Println("Codex built-in tools:")
+	fmt.Printf("%s built-in tools:\n", title)
 	if len(c.Tools.Builtin.Allow) == 0 {
 		fmt.Println("  none")
 	}

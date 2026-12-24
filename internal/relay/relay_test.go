@@ -15,25 +15,33 @@ import (
 )
 
 type env struct {
-	relay *Relay
-	url   string
-	seen  []byte // last request that reached the LLM
-	log   bytes.Buffer
+	relay  *Relay
+	url    string
+	path   string // the endpoint the agent uses
+	seen   []byte // last request that reached the LLM
+	header http.Header
+	log    bytes.Buffer
 }
 
 // start runs a relay in front of a fake LLM that answers with events.
 func start(t *testing.T, events ...string) *env {
-	e := &env{}
+	return startWith(t, testPolicy, "/v1/responses", events...)
+}
+
+func startWith(t *testing.T, p *policy.Policy, path string, events ...string) *env {
+	e := &env{path: path}
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.seen, _ = io.ReadAll(r.Body)
+		e.header = r.Header
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, ev := range events {
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 		}
 	}))
 	t.Cleanup(llm.Close)
-	e.relay = New(&policy.Policy{LLMBaseURL: llm.URL + "/v1", Model: "m",
-		BrowserTools: []string{"click", "navigate_page"}, BuiltinTools: []string{"update_plan"}}, audit.New(&e.log))
+	own := *p
+	own.LLMBaseURL = llm.URL + "/v1"
+	e.relay = New(&own, audit.New(&e.log))
 	s := httptest.NewServer(e.relay)
 	t.Cleanup(s.Close)
 	e.url = s.URL
@@ -41,7 +49,7 @@ func start(t *testing.T, events ...string) *env {
 }
 
 func (e *env) post(t *testing.T, body string) (int, string) {
-	res, err := http.Post(e.url+"/v1/responses", "application/json", strings.NewReader(body))
+	res, err := http.Post(e.url+e.path, "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +86,7 @@ func TestRequestRefused(t *testing.T) {
 			t.Errorf("%s: %d %s", name, code, out)
 		}
 	}
-	for _, p := range []string{"/v1/chat/completions", "/v1/responses/compact", "/api/v0/models", "/"} {
+	for _, p := range []string{"/v1/chat/completions", "/v1/messages", "/v1/responses/compact", "/api/v0/models", "/"} {
 		res, _ := http.Post(e.url+p, "application/json", strings.NewReader("{}"))
 		if res.StatusCode != 400 {
 			t.Errorf("%s: %d", p, res.StatusCode)

@@ -17,7 +17,7 @@ import (
 	"iaa/internal/policy"
 )
 
-var testPolicy = &policy.Policy{LLMBaseURL: "http://llm.test/v1", Model: "m",
+var testPolicy = &policy.Policy{Agent: policy.Codex, LLMBaseURL: "http://llm.test/v1", Model: "m",
 	BrowserTools: []string{"click", "navigate_page"}, BuiltinTools: []string{"update_plan"}}
 
 // llmFunc stands in for the network.
@@ -25,9 +25,11 @@ type llmFunc func(*http.Request) (*http.Response, error)
 
 func (f llmFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func newRelay(f llmFunc) (*Relay, *bytes.Buffer) {
+func newRelay(f llmFunc) (*Relay, *bytes.Buffer) { return newRelayWith(testPolicy, f) }
+
+func newRelayWith(p *policy.Policy, f llmFunc) (*Relay, *bytes.Buffer) {
 	var log bytes.Buffer
-	r := New(testPolicy, audit.New(&log))
+	r := New(p, audit.New(&log))
 	r.client.Transport = f
 	return r, &log
 }
@@ -38,7 +40,7 @@ func events(body io.Reader) *http.Response {
 
 func post(r *Relay, body []byte) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("POST", "/v1/responses", bytes.NewReader(body)))
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/v1"+r.dialect.path(), bytes.NewReader(body)))
 	return w
 }
 
@@ -284,68 +286,103 @@ func TestPropNoScriptURLPassesTheArgumentCheck(t *testing.T) {
 	}
 }
 
+// resultFormat is how a protocol writes tool results.
+type resultFormat struct {
+	policy  *policy.Policy
+	text    func(string) object
+	image   object
+	request func(id string, parts []any) object // the item that carries one result
+	list    string                              // where the request keeps those items
+}
+
+var resultFormats = map[string]resultFormat{
+	policy.Codex: {testPolicy, func(s string) object { return object{"type": "input_text", "text": s} },
+		object{"type": "input_image", "image_url": "data:x"},
+		func(id string, parts []any) object {
+			return object{"type": "function_call_output", "call_id": id, "output": parts}
+		}, "input"},
+	policy.Claude: {claudePolicy, func(s string) object { return object{"type": "text", "text": s} },
+		object{"type": "image", "source": object{"type": "base64", "data": "x"}},
+		func(id string, parts []any) object {
+			return object{"role": "user", "content": []any{object{"type": "tool_result", "tool_use_id": id, "content": parts}}}
+		}, "messages"},
+}
+
 // spec: URL-4
 func TestPropToolResultsKeepTheirContent(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		var items []any
-		var texts []string
-		images := 0
-		for i := range rapid.IntRange(1, 4).Draw(t, "n") {
-			parts, text := []any{}, []string{}
-			for range rapid.IntRange(0, 3).Draw(t, "parts") {
-				if rapid.Bool().Draw(t, "image") {
-					parts = append(parts, object{"type": "input_image", "image_url": "data:x"})
-					images++
-				} else {
-					s := rapid.StringN(0, 8, -1).Draw(t, "text")
-					parts, text = append(parts, object{"type": "input_text", "text": s}), append(text, s)
-				}
-			}
-			items = append(items, object{"type": "function_call_output", "call_id": string(rune('a' + i)), "output": parts})
-			texts = append(texts, strings.Join(text, "\n"))
-		}
-		var seen []byte
-		r, _ := newRelay(func(q *http.Request) (*http.Response, error) {
-			seen, _ = io.ReadAll(q.Body)
-			return events(strings.NewReader("")), nil
-		})
-		blocked := rapid.Bool().Draw(t, "blocked")
-		if blocked {
-			r.NoteBlocked("cdn.test")
-		}
-		body, _ := json.Marshal(object{"model": "m", "stream": true, "input": items})
-		post(r, body)
-		first := string(seen)
-		var got struct{ Input []object }
-		json.Unmarshal(seen, &got)
-		var outs []string
-		gotImages := 0
-		for _, i := range got.Input {
-			if s, ok := i["output"].(string); ok {
-				outs = append(outs, s)
-			}
-			if c, ok := i["content"].([]any); ok {
-				for _, p := range c {
-					if p.(object)["type"] == "input_image" {
-						gotImages++
-					}
-				}
+	for name, f := range resultFormats {
+		t.Run(name, func(t *testing.T) { rapid.Check(t, f.check) })
+	}
+}
+
+func (f resultFormat) check(t *rapid.T) {
+	var items []any
+	var texts []string
+	images := 0
+	for i := range rapid.IntRange(1, 4).Draw(t, "n") {
+		parts, text := []any{}, []string{}
+		for range rapid.IntRange(0, 3).Draw(t, "parts") {
+			if rapid.Bool().Draw(t, "image") {
+				parts = append(parts, f.image)
+				images++
+			} else {
+				s := rapid.StringN(0, 8, -1).Draw(t, "text")
+				parts, text = append(parts, f.text(s)), append(text, s)
 			}
 		}
-		if len(outs) != len(texts) || gotImages != images {
-			t.Fatalf("%d results and %d images became %d and %d", len(texts), images, len(outs), gotImages)
-		}
-		for i := range outs {
-			last := i == len(outs)-1
-			if !strings.HasPrefix(outs[i], texts[i]) || (outs[i] != texts[i]) != (blocked && last) {
-				t.Fatalf("result %d: %q became %q", i, texts[i], outs[i])
-			}
-		}
-		// Codex resends the history each turn; the LLM must see the same past.
-		if post(r, body); string(seen) != first {
-			t.Fatal("the history changed when it was sent again")
-		}
+		items = append(items, f.request(string(rune('a'+i)), parts))
+		texts = append(texts, strings.Join(text, "\n"))
+	}
+	var seen []byte
+	r, _ := newRelayWith(f.policy, func(q *http.Request) (*http.Response, error) {
+		seen, _ = io.ReadAll(q.Body)
+		return events(strings.NewReader("")), nil
 	})
+	blocked := rapid.Bool().Draw(t, "blocked")
+	if blocked {
+		r.NoteBlocked("cdn.test")
+	}
+	body, _ := json.Marshal(object{"model": "m", "stream": true, f.list: items})
+	post(r, body)
+	first := string(seen)
+	var got any
+	json.Unmarshal(seen, &got)
+	var outs []string
+	gotImages := 0
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			for _, e := range v {
+				walk(e)
+			}
+		case object:
+			switch v["type"] {
+			case "function_call_output":
+				outs = append(outs, v["output"].(string))
+			case "tool_result":
+				outs = append(outs, v["content"].(string))
+			case f.image["type"]:
+				gotImages++
+			default:
+				walk(v["content"])
+			}
+		}
+	}
+	walk(got.(object)[f.list])
+	if len(outs) != len(texts) || gotImages != images {
+		t.Fatalf("%d results and %d images became %d and %d", len(texts), images, len(outs), gotImages)
+	}
+	for i := range outs {
+		last := i == len(outs)-1
+		if !strings.HasPrefix(outs[i], texts[i]) || (outs[i] != texts[i]) != (blocked && last) {
+			t.Fatalf("result %d: %q became %q", i, texts[i], outs[i])
+		}
+	}
+	// Agents resend the history each turn; the LLM must see the same past.
+	if post(r, body); string(seen) != first {
+		t.Fatal("the history changed when it was sent again")
+	}
 }
 
 // spec: LLM-1

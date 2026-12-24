@@ -4,7 +4,7 @@ package iaa
 
 import "embed"
 
-//go:embed go.mod go.sum image cmd/iaa-guard internal/audit internal/guard internal/policy internal/proxy internal/relay
+//go:embed go.mod go.sum image cmd/iaa-guard internal/audit internal/browser internal/guard internal/policy internal/proxy internal/relay
 var BuildContext embed.FS
 
 //go:embed image/seccomp.json

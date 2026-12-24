@@ -4,13 +4,12 @@ package policy
 import (
 	"fmt"
 	"net/url"
+	"slices"
 )
-
-// MCPNamespace is the namespace Codex gives the browser MCP server's tools.
-const MCPNamespace = "mcp__chrome"
 
 // Policy is what the gateway enforces. It is passed to containers as JSON.
 type Policy struct {
+	Agent        string   `json:"agent"`
 	LLMBaseURL   string   `json:"llm_base_url"`
 	Model        string   `json:"model"`
 	AllowedURLs  []string `json:"allowed_urls"`
@@ -21,6 +20,10 @@ type Policy struct {
 // Validate re-checks the parts the gateway relies on, so that a bad policy
 // stops the gateway instead of silently widening access.
 func (p *Policy) Validate() error {
+	agent, ok := Agents[p.Agent]
+	if !ok {
+		return fmt.Errorf("unknown agent %q", p.Agent)
+	}
 	u, err := url.Parse(p.LLMBaseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return fmt.Errorf("invalid LLM base URL %q", p.LLMBaseURL)
@@ -42,28 +45,17 @@ func (p *Policy) Validate() error {
 		}
 	}
 	for _, t := range p.BuiltinTools {
-		if !BuiltinTools[t] {
-			return fmt.Errorf("built-in tool %q can never be allowed", t)
+		if !slices.Contains(agent.Builtin, t) {
+			return fmt.Errorf("built-in tool %q can never be allowed for %s", t, agent.Title)
 		}
 	}
 	return nil
 }
 
-// AllowsTool reports whether a tool, as named by Codex, is on the allowlist.
-func (p *Policy) AllowsTool(namespace, name string) bool {
-	list := p.BuiltinTools
-	switch {
-	case namespace == MCPNamespace:
-		list = p.BrowserTools
-	case namespace == "":
-	case namespace == "message_user" && name == "request_user_input":
-	default:
-		return false
+// Allows reports whether a tool is on the allowlist.
+func (p *Policy) Allows(t Tool) bool {
+	if t.Browser {
+		return slices.Contains(p.BrowserTools, t.Name)
 	}
-	for _, t := range list {
-		if t == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(p.BuiltinTools, t.Name)
 }

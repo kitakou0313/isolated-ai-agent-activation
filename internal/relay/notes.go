@@ -12,7 +12,7 @@ import (
 type notes struct {
 	mu      sync.Mutex
 	pending []string          // hosts blocked since the last tool result
-	byCall  map[string]string // notes stay attached, as Codex resends the history
+	byCall  map[string]string // notes stay attached, as agents resend the history
 }
 
 const maxNoteHosts = 5
@@ -32,27 +32,14 @@ func (n *notes) hasPending() bool {
 	return len(n.pending) > 0
 }
 
-// annotate adds notes to the tool results in input. New ones go to the last
-// result, and only while the LLM has not answered it yet.
-func (n *notes) annotate(input []any) {
-	var outputs []object
-	last := -1
-	for i, it := range input {
-		if m := it.(object); m["type"] == "function_call_output" {
-			outputs, last = append(outputs, m), i
-		}
-	}
-	if last < 0 {
+// annotate adds notes to the tool results in a request. New ones go to the
+// last result, and only while the LLM has not answered it yet.
+func (n *notes) annotate(req *rewritten) {
+	if len(req.results) == 0 {
 		return
 	}
-	newest := outputs[len(outputs)-1]
-	fresh := true
-	for _, it := range input[last+1:] {
-		if m := it.(object); m["role"] == "assistant" || m["type"] == "function_call" {
-			fresh = false
-		}
-	}
-	if s, _ := newest["output"].(string); fresh && (strings.Contains(s, "chrome-error:") || strings.Contains(s, "ERR_INTERNET_DISCONNECTED")) {
+	newest, fresh := req.results[len(req.results)-1], !req.answered
+	if s := newest.text(); fresh && (strings.Contains(s, "chrome-error:") || strings.Contains(s, "ERR_INTERNET_DISCONNECTED")) {
 		// The report travels separately and may be a moment behind.
 		for range 10 {
 			if n.hasPending() {
@@ -63,16 +50,14 @@ func (n *notes) annotate(input []any) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if id, _ := newest["call_id"].(string); fresh && id != "" && len(n.pending) > 0 {
+	if id := newest.callID; fresh && id != "" && len(n.pending) > 0 {
 		n.byCall[id] = "\n\n[iaa] Blocked by the user's access restrictions (not in allowed_urls): " + strings.Join(n.pending, ", ") +
 			". The sites themselves are not at fault. If this matters for the task, tell the user which host was blocked; they can add it to allowed_urls and restart."
 		n.pending = nil
 	}
-	for _, m := range outputs {
-		id, _ := m["call_id"].(string)
-		if note, ok := n.byCall[id]; ok {
-			s, _ := m["output"].(string)
-			m["output"] = s + note
+	for _, t := range req.results {
+		if note, ok := n.byCall[t.callID]; ok {
+			t.add(note)
 		}
 	}
 }

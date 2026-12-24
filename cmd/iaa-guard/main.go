@@ -9,9 +9,12 @@ import (
 )
 
 func main() {
-	cmds := map[string]func() error{"gateway": guard.Gateway, "status": guard.PrintStatus, "selfcheck": guard.SelfCheck, "netlog": guard.Netlog}
+	cmds := map[string]func() error{
+		"gateway": guard.Gateway, "status": guard.PrintStatus, // gateway container
+		"install": guard.Install, "selfcheck": guard.SelfCheck, "netlog": guard.Netlog, "browser": guard.Browser, // agent container
+	}
 	if len(os.Args) != 2 || cmds[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: iaa-guard gateway|status|selfcheck|netlog")
+		fmt.Fprintln(os.Stderr, "usage: iaa-guard gateway|status|install|selfcheck|netlog|browser")
 		os.Exit(2)
 	}
 	if err := cmds[os.Args[1]](); err != nil {

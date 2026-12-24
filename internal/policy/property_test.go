@@ -177,7 +177,7 @@ func TestPropOnlyListedToolsAreAllowed(t *testing.T) {
 			}
 			return rapid.SliceOf(rapid.SampledFrom(valid)).Draw(t, label)
 		}
-		p := Policy{LLMBaseURL: "http://x/v1", Model: "m", AllowedURLs: []string{"https://a.test/*"},
+		p := Policy{Agent: Codex, LLMBaseURL: "http://x/v1", Model: "m", AllowedURLs: []string{"https://a.test/*"},
 			BrowserTools: pick("browser", "click", "fill", "hover"), BuiltinTools: pick("builtin", "update_plan", "request_user_input")}
 		if p.Validate() != nil {
 			return
@@ -187,18 +187,15 @@ func TestPropOnlyListedToolsAreAllowed(t *testing.T) {
 				t.Fatalf("%q passed validation", n)
 			}
 		}
-		n, ns := rapid.OneOf(name, rapid.SampledFrom([]string{"click", "fill", "update_plan", "request_user_input"})).Draw(t, "name"), rapid.SampledFrom([]string{"", MCPNamespace, "message_user", "mcp__other", "codex_tui"}).Draw(t, "ns")
-		want := false
-		switch ns {
-		case MCPNamespace:
-			want = slices.Contains(p.BrowserTools, n)
-		case "":
-			want = slices.Contains(p.BuiltinTools, n)
-		case "message_user":
-			want = n == "request_user_input" && slices.Contains(p.BuiltinTools, n)
+		tool := Tool{Browser: rapid.Bool().Draw(t, "from browser"),
+			Name: rapid.OneOf(name, rapid.SampledFrom([]string{"click", "fill", "update_plan", "request_user_input"})).Draw(t, "name")}
+		list := p.BuiltinTools
+		if tool.Browser {
+			list = p.BrowserTools
 		}
-		if got := p.AllowsTool(ns, n); got != want {
-			t.Fatalf("AllowsTool(%q, %q) = %v with %+v", ns, n, got, p)
+		want := slices.Contains(list, tool.Name)
+		if got := p.Allows(tool); got != want {
+			t.Fatalf("Allows(%v) = %v with %+v", tool, got, p)
 		}
 		if want {
 			allowed++

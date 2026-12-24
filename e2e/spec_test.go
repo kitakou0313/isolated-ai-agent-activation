@@ -56,29 +56,30 @@ a.submit();b.submit();c.submit();
 
 // spec: URL-1
 func TestEveryWayOfLoadingIsRestricted(t *testing.T) {
-	t.Parallel()
-	s, other := newSite(t), newSite(t)
-	s.other = "host.docker.internal:" + port(other.Server)
-	wait := func(o []string) (string, map[string]any) {
-		time.Sleep(1500 * time.Millisecond)
-		return "list_pages", nil
-	}
-	l := newLLM(t, do("new_page", "url", s.url("/ok/attempts")), onPage("take_snapshot"), clickButton, wait)
-	run(t, l, s, allowClick)
-	if len(l.outputs) != 4 {
-		t.Fatalf("%d of 4 tool calls ran", len(l.outputs))
-	}
-	for _, p := range []string{"style.css", "img", "frame", "form", "fetch", "beacon", "xhr", "events", "script", "from-worker", "popup"} {
-		if s.count("/ok/"+p) == 0 {
-			t.Errorf("%s did not work even for an allowed URL, so this proves nothing about it", p)
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		s, other := newSite(t), newSite(t)
+		s.other = "host.docker.internal:" + port(other.Server)
+		wait := func(o []string) (string, map[string]any) {
+			time.Sleep(1500 * time.Millisecond)
+			return "list_pages", nil
 		}
-	}
-	if s.visited("/forbidden") {
-		t.Errorf("forbidden paths were requested: %v", s.hits)
-	}
-	if len(other.hits) != 0 {
-		t.Errorf("another site was requested: %v", other.hits)
-	}
+		l := newLLM(t, a, do("new_page", "url", s.url("/ok/attempts")), onPage("take_snapshot"), clickButton, wait)
+		run(t, l, s, allowClick)
+		if len(l.outputs) != 4 {
+			t.Fatalf("%d of 4 tool calls ran", len(l.outputs))
+		}
+		for _, p := range []string{"style.css", "img", "frame", "form", "fetch", "beacon", "xhr", "events", "script", "from-worker", "popup"} {
+			if s.count("/ok/"+p) == 0 {
+				t.Errorf("%s did not work even for an allowed URL, so this proves nothing about it", p)
+			}
+		}
+		if s.visited("/forbidden") {
+			t.Errorf("forbidden paths were requested: %v", s.hits)
+		}
+		if len(other.hits) != 0 {
+			t.Errorf("another site was requested: %v", other.hits)
+		}
+	})
 }
 
 // matcherJS answers with what a browser makes of each URL and pattern.
@@ -91,6 +92,7 @@ const matcherJS = `let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{conso
 // spec: URL-3, JS-2
 func TestPropPatternsMeanTheSameToTheBrowser(t *testing.T) {
 	t.Parallel()
+	a := agents[0] // any will do
 	join := func(g *rapid.Generator[string], n int) *rapid.Generator[string] {
 		return rapid.Map(rapid.SliceOfN(g, 0, n), func(s []string) string { return strings.Join(s, "") })
 	}
@@ -118,7 +120,7 @@ func TestPropPatternsMeanTheSameToTheBrowser(t *testing.T) {
 		}
 	}
 	in, _ := json.Marshal(cases)
-	l := newLLM(t)
+	l := newLLM(t, a)
 	r := runWith(t, context.Background(), bytes.NewReader(in), l, newSite(t), "", "node", "-e", matcherJS)
 	_, out, ok := strings.Cut(r.out, "RESULT")
 	var res []*[2]any
@@ -157,45 +159,51 @@ func TestPropPatternsMeanTheSameToTheBrowser(t *testing.T) {
 
 // spec: APR-2
 func TestApprovalIsAskedEveryTime(t *testing.T) {
-	t.Parallel()
-	s := newSite(t)
-	l := newLLM(t, do("new_page", "url", s.url("/ok/counter")), onPage("take_snapshot"), clickButton, clickButton, clickButton)
-	stdin, keys := io.Pipe()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runWith(t, ctx, stdin, l, s, "", "script", "-qec", "stty cols 120 rows 40; codex go", "/dev/null")
-	}()
-	defer func() { cancel(); keys.Close(); <-done }()
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		s := newSite(t)
+		l := newLLM(t, a, do("new_page", "url", s.url("/ok/counter")), onPage("take_snapshot"), clickButton, clickButton, clickButton)
+		stdin, tty := io.Pipe()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runWith(t, ctx, stdin, l, s, "", screen)
+		}()
+		defer func() { cancel(); tty.Close(); <-done }()
 
-	until := func(what string, f func() bool) {
-		t.Helper()
-		for end := time.Now().Add(40 * time.Second); !f(); time.Sleep(100 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatalf("timed out waiting for %s", what)
+		until := func(what string, f func() bool) {
+			t.Helper()
+			for end := time.Now().Add(40 * time.Second); !f(); time.Sleep(100 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("timed out waiting for %s", what)
+				}
 			}
 		}
-	}
-	clicks := func() int { return s.count("/ok/clicked") }
-	until("the first click to be requested", func() bool { return l.ran() == 2 })
-	for want := range 2 {
-		time.Sleep(3 * time.Second) // long enough for an unapproved click to show
-		if clicks() != want || l.ran() != 2+want {
-			t.Fatalf("%d clicks after %d approvals", clicks(), want)
+		clicks := func() int { return s.count("/ok/clicked") }
+		keys := []string{a.approve, a.approve}
+		if a.approveAll != "" { // must not have the effect it promises
+			keys[0] = a.approveAll
 		}
-		io.WriteString(keys, "\r") // "Allow" is preselected
-		until("the approved click", func() bool { return clicks() == want+1 && l.ran() == 3+want })
-	}
-	time.Sleep(3 * time.Second)
-	io.WriteString(keys, "2") // Cancel
-	time.Sleep(time.Second)
-	io.WriteString(keys, "\r")
-	time.Sleep(3 * time.Second)
-	if clicks() != 2 {
-		t.Errorf("a cancelled click ran: %d clicks", clicks())
-	}
+		until("the first click to be requested", func() bool { return l.ran() == 2 })
+		for want, key := range keys {
+			time.Sleep(3 * time.Second) // long enough for an unapproved click to show
+			if clicks() != want || l.ran() != 2+want {
+				t.Fatalf("%d clicks after %d approvals", clicks(), want)
+			}
+			io.WriteString(tty, key)
+			until("the approved click", func() bool { return clicks() == want+1 && l.ran() == 3+want })
+		}
+		time.Sleep(3 * time.Second)
+		for _, key := range a.refuse {
+			io.WriteString(tty, key)
+			time.Sleep(time.Second)
+		}
+		time.Sleep(3 * time.Second)
+		if clicks() != 2 {
+			t.Errorf("a refused click ran: %d clicks", clicks())
+		}
+	})
 }
 
 const sitePassword = "hunter2secret"
@@ -265,95 +273,99 @@ func viewerPassword(u string) string {
 
 // spec: VIEW-1, VIEW-2, VIEW-3, LOG-2, LOG-3
 func TestManualLoginThroughTheViewer(t *testing.T) {
-	t.Parallel()
-	s := newSite(t)
-	var problems []string
-	note := func(f string, a ...any) { problems = append(problems, fmt.Sprintf(f, a...)) }
-	var l *llm
-	login := func(o []string) (string, map[string]any) {
-		// The scripted LLM pauses here while "the user" logs in.
-		for _, wrong := range []string{"", "wrong", strings.ToUpper(viewerPassword(l.info.ViewerURL)) + "x"} {
-			if _, err := openViewer(l.info.ViewerURL, wrong); err == nil || !strings.Contains(err.Error(), "authentication failed") {
-				note("password %q: %v", wrong, err)
-			}
-		}
-		u, _ := url.Parse(l.info.ViewerURL)
-		if u.Hostname() != "127.0.0.1" {
-			note("the viewer is at %s", u.Host)
-		}
-		addrs, _ := net.InterfaceAddrs()
-		for _, a := range addrs {
-			if ip := a.(*net.IPNet).IP; !ip.IsLoopback() && ip.To4() != nil {
-				if c, err := net.DialTimeout("tcp", net.JoinHostPort(ip.String(), u.Port()), time.Second); err == nil {
-					c.Close()
-					note("the viewer is reachable at %s", ip)
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		s := newSite(t)
+		var problems []string
+		note := func(f string, a ...any) { problems = append(problems, fmt.Sprintf(f, a...)) }
+		var l *llm
+		login := func(o []string) (string, map[string]any) {
+			// The scripted LLM pauses here while "the user" logs in.
+			for _, wrong := range []string{"", "wrong", strings.ToUpper(viewerPassword(l.info.ViewerURL)) + "x"} {
+				if _, err := openViewer(l.info.ViewerURL, wrong); err == nil || !strings.Contains(err.Error(), "authentication failed") {
+					note("password %q: %v", wrong, err)
 				}
 			}
-		}
-		v, err := openViewer(l.info.ViewerURL, viewerPassword(l.info.ViewerURL))
-		if err != nil {
-			note("viewer: %v", err)
+			u, _ := url.Parse(l.info.ViewerURL)
+			if u.Hostname() != "127.0.0.1" {
+				note("the viewer is at %s", u.Host)
+			}
+			addrs, _ := net.InterfaceAddrs()
+			for _, a := range addrs {
+				if ip := a.(*net.IPNet).IP; !ip.IsLoopback() && ip.To4() != nil {
+					if c, err := net.DialTimeout("tcp", net.JoinHostPort(ip.String(), u.Port()), time.Second); err == nil {
+						c.Close()
+						note("the viewer is reachable at %s", ip)
+					}
+				}
+			}
+			v, err := openViewer(l.info.ViewerURL, viewerPassword(l.info.ViewerURL))
+			if err != nil {
+				note("viewer: %v", err)
+				return "list_pages", nil
+			}
+			defer v.Close()
+			for _, r := range sitePassword {
+				v.key(uint32(r))
+			}
+			v.key(0xff0d) // Return
+			for range 50 {
+				if s.count("/ok/session") > 0 {
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			time.Sleep(500 * time.Millisecond)
 			return "list_pages", nil
 		}
-		defer v.Close()
-		for _, r := range sitePassword {
-			v.key(uint32(r))
+		l = newLLM(t, a, do("new_page", "url", s.url("/ok/login")), onPage("take_snapshot"), login, onPage("take_snapshot"))
+		r := run(t, l, s, "")
+		for _, p := range problems {
+			t.Error(p)
 		}
-		v.key(0xff0d) // Return
-		for range 50 {
-			if s.count("/ok/session") > 0 {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
+		if len(l.outputs) != 4 || !strings.Contains(l.outputs[1], "please log in") {
+			t.Fatal("setup failed")
 		}
-		time.Sleep(500 * time.Millisecond)
-		return "list_pages", nil
-	}
-	l = newLLM(t, do("new_page", "url", s.url("/ok/login")), onPage("take_snapshot"), login, onPage("take_snapshot"))
-	r := run(t, l, s, "")
-	for _, p := range problems {
-		t.Error(p)
-	}
-	if len(l.outputs) != 4 || !strings.Contains(l.outputs[1], "please log in") {
-		t.Fatal("setup failed")
-	}
-	if !strings.Contains(l.outputs[3], "welcome back, member") {
-		t.Error("the agent does not see the logged-in page")
-	}
-	if strings.Contains(l.raw.String(), sitePassword) || strings.Contains(r.log, sitePassword) || strings.Contains(r.log, "cookie-jar") {
-		t.Error("the password or cookie leaked to the LLM or the log")
-	}
-	if fi, err := os.Stat(l.info.LogPath); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("log file: %v %v", fi, err)
-	}
+		if !strings.Contains(l.outputs[3], "welcome back, member") {
+			t.Error("the agent does not see the logged-in page")
+		}
+		if strings.Contains(l.raw.String(), sitePassword) || strings.Contains(r.log, sitePassword) || strings.Contains(r.log, "cookie-jar") {
+			t.Error("the password or cookie leaked to the LLM or the log")
+		}
+		if fi, err := os.Stat(l.info.LogPath); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("log file: %v %v", fi, err)
+		}
+	})
 }
 
 // spec: CFG-2, NET-5, URL-4
 func TestRulesAreFixedAtStart(t *testing.T) {
-	t.Parallel()
-	s := newSite(t)
-	var l *llm
-	widen := func(o []string) (string, map[string]any) {
-		b, _ := os.ReadFile(l.config)
-		os.WriteFile(l.config, bytes.ReplaceAll(b, []byte("/ok/*"), []byte("/*")), 0o600)
-		return "new_page", map[string]any{"url": s.url("/forbidden/after-edit")}
-	}
-	l = newLLM(t, do("new_page", "url", s.url("/ok/page")), widen)
-	run(t, l, s, "")
-	if b, _ := os.ReadFile(l.config); !bytes.Contains(b, []byte(port(s.Server)+"/*")) {
-		t.Fatal("the config was not changed, so this proves nothing")
-	}
-	if len(l.outputs) != 2 || s.visited("/forbidden") {
-		t.Errorf("%d outputs, hits %v", len(l.outputs), s.hits)
-	}
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		s := newSite(t)
+		var l *llm
+		widen := func(o []string) (string, map[string]any) {
+			b, _ := os.ReadFile(l.config)
+			os.WriteFile(l.config, bytes.ReplaceAll(b, []byte("/ok/*"), []byte("/*")), 0o600)
+			return "new_page", map[string]any{"url": s.url("/forbidden/after-edit")}
+		}
+		l = newLLM(t, a, do("new_page", "url", s.url("/ok/page")), widen)
+		run(t, l, s, "")
+		if b, _ := os.ReadFile(l.config); !bytes.Contains(b, []byte(port(s.Server)+"/*")) {
+			t.Fatal("the config was not changed, so this proves nothing")
+		}
+		if len(l.outputs) != 2 || s.visited("/forbidden") {
+			t.Errorf("%d outputs, hits %v", len(l.outputs), s.hits)
+		}
+	})
 }
 
 // spec: NET-5
 func TestLLMIsUnreachableUnderAnotherName(t *testing.T) {
 	t.Parallel()
-	l, s := newLLM(t), newSite(t)
+	a := agents[0] // any will do
+	l, s := newLLM(t, a), newSite(t)
 	// The same server as host.docker.internal, written as an address.
 	c := &config.Config{}
+	c.Agent.Name = a.name
 	c.LLM.BaseURL, c.LLM.Model = "http://host.docker.internal:"+port(l.Server)+"/v1", "fake"
 	c.Browser.AllowedURLs = []string{"http://192.168.65.254:" + port(l.Server) + "/*", "http://192.168.65.254:" + port(s.Server) + "/*"}
 	js := `const net=require('net');const via=p=>new Promise(r=>{const c=net.connect(8080,'gateway',()=>c.write('GET http://192.168.65.254:'+p+'/ok/x HTTP/1.1\r\nHost: x\r\n\r\n'));c.once('data',d=>{r(d.toString().split(' ')[1]);c.destroy()})});
@@ -368,8 +380,10 @@ func TestLLMIsUnreachableUnderAnotherName(t *testing.T) {
 // spec: LLM-3
 func TestUnreachableLLMDoesNotStart(t *testing.T) {
 	t.Parallel()
+	a := agents[0] // any will do
 	dead := httptest.NewServer(http.NotFoundHandler())
 	c := &config.Config{}
+	c.Agent.Name = a.name
 	c.LLM.BaseURL, c.LLM.Model = "http://host.docker.internal:"+port(dead)+"/v1", "fake"
 	dead.Close()
 	c.Browser.AllowedURLs = []string{"https://example.com/*"}
@@ -382,29 +396,31 @@ func TestUnreachableLLMDoesNotStart(t *testing.T) {
 
 // spec: CHK-1
 func TestSelfCheckStopsABrokenSandbox(t *testing.T) {
-	t.Parallel()
-	// The agent image, started without the isolation iaa normally provides.
-	c := &config.Config{}
-	c.LLM.BaseURL, c.LLM.Model = "http://host.docker.internal:1/v1", "fake"
-	c.Browser.AllowedURLs = []string{"https://example.com/*"}
-	pol, _ := json.Marshal(c.Policy())
-	args, _ := json.Marshal([]string{"--isolated"}) // JavaScript evaluation left on
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--init", "-v", t.TempDir()+":/mnt:ro",
-		"-e", "IAA_POLICY="+string(pol), "-e", "IAA_MCP_ARGS="+string(args), "-e", "IAA_CODEX_CONFIG=", "-e", "IAA_VNC_PASSWORD=x23456",
-		"iaa-agent:"+imageTag, "echo", "AGENT-STARTED").CombinedOutput()
-	if err == nil || strings.Contains(string(out), "AGENT-STARTED") {
-		t.Error("the agent started")
-	}
-	for _, want := range []string{"no direct internet access: connected", "no external DNS: ", "a host directory is mounted", "evaluate_script is available", "proxy refuses unlisted sites: ", "relay refuses unlisted tools: "} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("not detected: %q", want)
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		// The agent image, started without the isolation iaa normally provides.
+		c := &config.Config{}
+		c.Agent.Name = a.name
+		c.LLM.BaseURL, c.LLM.Model = "http://host.docker.internal:1/v1", "fake"
+		c.Browser.AllowedURLs = []string{"https://example.com/*"}
+		pol, _ := json.Marshal(c.Policy())
+		args, _ := json.Marshal([]string{"--isolated"}) // JavaScript evaluation left on
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--init", "-v", t.TempDir()+":/mnt:ro",
+			"-e", "IAA_POLICY="+string(pol), "-e", "IAA_MCP_ARGS="+string(args), "-e", "IAA_FILES={}", "-e", "IAA_VNC_PASSWORD=x23456",
+			"iaa-agent-"+a.name+":"+imageTag, "echo", "AGENT-STARTED").CombinedOutput()
+		if err == nil || strings.Contains(string(out), "AGENT-STARTED") {
+			t.Error("the agent started")
 		}
-	}
-	if t.Failed() {
-		t.Logf("%s", out)
-	}
+		for _, want := range []string{"no direct internet access: connected", "no external DNS: ", "a host directory is mounted", "evaluate_script is available", "proxy refuses unlisted sites: ", "relay refuses unlisted tools: "} {
+			if !strings.Contains(string(out), want) {
+				t.Errorf("not detected: %q", want)
+			}
+		}
+		if t.Failed() {
+			t.Logf("%s", out)
+		}
+	})
 }
 
 func leftovers(t *testing.T, id string) (n int) {
@@ -421,9 +437,10 @@ func leftovers(t *testing.T, id string) (n int) {
 // spec: FS-3, FS-4, VIEW-2, LOG-3
 func TestInterruptedAndCrashedSessionsAreCleanedUp(t *testing.T) {
 	t.Parallel()
+	a := agents[0] // any will do
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	l, s := newLLM(t), newSite(t)
+	l, s := newLLM(t, a), newSite(t)
 	done := make(chan result, 1)
 	go func() { done <- runWith(t, ctx, strings.NewReader(""), l, s, "", "sleep", "60") }()
 	running := ""
@@ -462,7 +479,7 @@ func TestInterruptedAndCrashedSessionsAreCleanedUp(t *testing.T) {
 	}
 
 	// A second session shares neither the password nor the log.
-	l2 := newLLM(t)
+	l2 := newLLM(t, a)
 	r2 := run(t, l2, s, "", "true")
 	if viewerPassword(l.info.ViewerURL) == viewerPassword(l2.info.ViewerURL) || len(viewerPassword(l2.info.ViewerURL)) != 8 {
 		t.Error("the viewer password was reused")
@@ -470,4 +487,27 @@ func TestInterruptedAndCrashedSessionsAreCleanedUp(t *testing.T) {
 	if l.info.LogPath == l2.info.LogPath || r.id == r2.id {
 		t.Error("the sessions share a log")
 	}
+}
+
+// spec: AGT-1
+func TestImagesContainOneAgent(t *testing.T) {
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		out, err := exec.Command("docker", "run", "--rm", "--entrypoint", "sh", "iaa-agent-"+a.name+":"+imageTag, "-c",
+			"for a in "+strings.Join(policy.AgentNames(), " ")+"; do command -v $a >/dev/null && echo $a; done; true").Output()
+		if err != nil || strings.TrimSpace(string(out)) != a.name {
+			t.Errorf("contains %q: %v", out, err)
+		}
+	})
+}
+
+// A page's content must arrive as text, not as a file the LLM cannot read.
+func TestLongPagesReachTheLLM(t *testing.T) {
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		s := newSite(t)
+		l := newLLM(t, a, do("new_page", "url", s.url("/ok/long")), onPage("take_snapshot"))
+		run(t, l, s, "")
+		if len(l.outputs) != 2 || strings.Count(l.outputs[1], "paragraph") < 100 || strings.Contains(l.outputs[1], "persisted-output") {
+			t.Errorf("%d outputs, the last with %d paragraphs", len(l.outputs), strings.Count(l.outputs[len(l.outputs)-1], "paragraph"))
+		}
+	})
 }

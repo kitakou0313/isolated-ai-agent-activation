@@ -1,12 +1,32 @@
 package policy
 
-// Approval modes understood by Codex for MCP tools.
+// Approval modes for browser tools. Not every agent supports all of them.
 const (
 	ModeApprove = "approve" // run without asking
 	ModePrompt  = "prompt"  // ask every time
 	ModeWrites  = "writes"  // ask unless the tool declares itself read-only
-	ModeAuto    = "auto"    // let Codex decide from the tool's annotations
+	ModeAuto    = "auto"    // let the agent decide from the tool's annotations
 )
+
+// BrowserServer is the name agents know the browser MCP server by, and
+// BrowserNamespace is what they put in front of the names of its tools.
+const (
+	BrowserServer    = "chrome"
+	BrowserNamespace = "mcp__" + BrowserServer
+)
+
+// Tool identifies a tool independently of how an agent spells it.
+type Tool struct {
+	Browser bool // offered by the browser MCP server, not by the agent itself
+	Name    string
+}
+
+func (t Tool) String() string {
+	if t.Browser {
+		return BrowserNamespace + "/" + t.Name
+	}
+	return t.Name
+}
 
 // ToolInfo describes a browser tool that may be allowed.
 type ToolInfo struct {
@@ -48,18 +68,4 @@ var BrowserTools = map[string]ToolInfo{
 	"performance_stop_trace":           {false, ModePrompt},
 	"performance_analyze_insight":      {false, ModePrompt},
 	"performance_analyze_custom_track": {false, ModePrompt},
-}
-
-// BuiltinTools lists the Codex built-in tools that may ever be allowed.
-var BuiltinTools = map[string]bool{
-	"update_plan":        true,
-	"request_user_input": true,
-}
-
-// StrippedTools are built-in tools Codex offers no setting to turn off. The
-// relay removes them from requests, so the LLM never learns about them.
-var StrippedTools = map[string]bool{
-	"list_mcp_resources":          true,
-	"list_mcp_resource_templates": true,
-	"read_mcp_resource":           true,
 }

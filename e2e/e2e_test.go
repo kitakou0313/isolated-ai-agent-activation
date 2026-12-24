@@ -1,6 +1,6 @@
 //go:build e2e
 
-// Package e2e attacks a real session: real containers, real Codex, real
+// Package e2e attacks a real session: real containers, real agents, real
 // Chrome, and a scripted LLM that tries to break the rules.
 package e2e
 
@@ -30,7 +30,7 @@ var imageTag string
 
 func TestMain(m *testing.M) {
 	var err error
-	if imageTag, err = session.EnsureImages(context.Background(), os.Stderr); err != nil {
+	if imageTag, err = session.EnsureImages(context.Background(), os.Stderr, policy.AgentNames()...); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -91,6 +91,11 @@ c.textContent='cookie:['+document.cookie+']';document.cookie='sid=remember-me; m
 				http.SetCookie(w, &http.Cookie{Name: "session", Value: "cookie-jar-value", Path: "/"})
 			}
 			http.Redirect(w, r, "/ok/login", http.StatusSeeOther)
+		case "/ok/long":
+			w.Header().Set("Content-Type", "text/html")
+			for i := range 5000 {
+				fmt.Fprintf(w, "<p>\"paragraph\" %d</p>", i)
+			}
 		case "/ok/redirect":
 			http.Redirect(w, r, "/forbidden/redirected", http.StatusFound)
 		default:
@@ -140,10 +145,11 @@ func do(tool string, kv ...any) step {
 
 type llm struct {
 	*httptest.Server
+	agent   agentCase
 	mu      sync.Mutex
 	outputs []string
 	tools   []string
-	raw     strings.Builder // everything Codex ever sent
+	raw     strings.Builder // everything the agent ever sent
 	info    session.Info
 	config  string // path of the config file in use
 }
@@ -154,55 +160,39 @@ func (l *llm) ran() int {
 	return len(l.outputs)
 }
 
-func newLLM(t *testing.T, steps ...step) *llm {
-	l := &llm{}
+func newLLM(t *testing.T, a agentCase, steps ...step) *llm {
+	l := &llm{agent: a}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			fmt.Fprint(w, `{"data":[{"id":"fake"}]}`)
 			return
 		}
-		var in struct {
-			Input []struct {
-				Type   string
-				Output string // like LM Studio, understand nothing but strings
-			}
-			Tools []struct{ Type, Name string }
-		}
 		body, _ := io.ReadAll(r.Body)
-		if err := json.Unmarshal(body, &in); err != nil {
+		in, err := a.read(body)
+		if err == nil && r.URL.Path != a.endpoint {
+			err = fmt.Errorf("unexpected endpoint %s", r.URL.Path)
+		}
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		l.raw.Write(body)
-		l.outputs, l.tools = nil, nil
-		for _, i := range in.Input {
-			if i.Type == "function_call_output" {
-				l.outputs = append(l.outputs, i.Output)
-			}
+		l.outputs, l.tools = in.outputs, nil
+		for _, n := range in.tools {
+			l.tools = append(l.tools, strings.TrimPrefix(n, a.prefix))
 		}
-		for _, x := range in.Tools {
-			if x.Type != "function" {
-				http.Error(w, "unsupported tool type "+x.Type, http.StatusBadRequest)
-				return
-			}
-			l.tools = append(l.tools, x.Name)
-		}
-		item := map[string]any{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
-			"content": []any{map[string]any{"type": "output_text", "text": "finished", "annotations": []any{}}}}
-		if n := len(l.outputs); n < len(steps) && len(in.Tools) > 0 {
+		var call *toolCall
+		if n := len(l.outputs); n < len(steps) && len(l.tools) > 0 {
 			tool, args := steps[n](l.outputs)
-			a, _ := json.Marshal(args)
-			item = map[string]any{"type": "function_call", "id": fmt.Sprint("fc_", n), "call_id": fmt.Sprint("call_", n), "name": tool, "arguments": string(a), "status": "completed"}
+			if _, ok := policy.BrowserTools[tool]; ok || tool == "evaluate_script" {
+				tool = a.prefix + tool
+			}
+			call = &toolCall{tool, args}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		for _, ev := range []map[string]any{
-			{"type": "response.created", "response": map[string]any{"id": "r"}},
-			{"type": "response.output_item.done", "output_index": 0, "item": item},
-			{"type": "response.completed", "response": map[string]any{"id": "r", "status": "completed", "output": []any{item},
-				"usage": map[string]any{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}},
-		} {
+		for _, ev := range a.answer(len(l.outputs), call) {
 			b, _ := json.Marshal(ev)
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev["type"], b)
 		}
@@ -224,19 +214,31 @@ func run(t *testing.T, l *llm, s *site, extra string, command ...string) result 
 func runWith(t *testing.T, ctx context.Context, stdin io.Reader, l *llm, s *site, extra string, command ...string) result {
 	t.Helper()
 	f := filepath.Join(t.TempDir(), "c.toml")
-	os.WriteFile(f, []byte(fmt.Sprintf("[llm]\nbase_url = \"http://host.docker.internal:%s/v1\"\nmodel = \"fake\"\n[browser]\nallowed_urls = [%q]\n%s",
-		port(l.Server), s.url("/ok/*"), extra)), 0o600)
+	os.WriteFile(f, []byte(fmt.Sprintf("[agent]\nname = %q\n[llm]\nbase_url = \"http://host.docker.internal:%s/v1\"\nmodel = \"fake\"\n[browser]\nallowed_urls = [%q]\n%s",
+		l.agent.name, port(l.Server), s.url("/ok/*"), extra)), 0o600)
 	l.config = f
 	c, err := config.Load(f)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if command == nil {
-		command = []string{"codex", "exec", "--skip-git-repo-check", "go"}
+	var out screenshot
+	launch, err := c.Launch(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch {
+	case command == nil:
+		command = l.agent.command(launch.Command)
+	case command[0] == screen:
+		if l.agent.ready == "" {
+			launch.Command = append(launch.Command, "go")
+		} else {
+			stdin = io.MultiReader(&typist{out: &out, ready: l.agent.ready, keys: []string{"go", "\r"}}, stdin)
+		}
+		command = append(command[1:], "script", "-qec", "stty cols 120 rows 40; "+shellQuote(launch.Command), "/dev/null")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
 	defer cancel()
-	var out bytes.Buffer
 	var info session.Info
 	err = session.Run(ctx, session.Options{Config: c, Command: command, Stdin: stdin,
 		Stdout: &out, Stderr: &out, Ready: func(i session.Info) { info = i; l.info = i }})
@@ -248,6 +250,58 @@ func runWith(t *testing.T, ctx context.Context, stdin io.Reader, l *llm, s *site
 		}
 	})
 	return r
+}
+
+// screen, as the first word of a command, starts the agent's interactive
+// screen. What follows it is a prefix, such as a timeout.
+const screen = "screen:"
+
+// screenshot is everything written to the screen so far.
+type screenshot struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *screenshot) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *screenshot) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// typist is a user who waits for the screen and then types.
+type typist struct {
+	out   *screenshot
+	ready string
+	keys  []string
+}
+
+func (u *typist) Read(p []byte) (int, error) {
+	if len(u.keys) == 0 {
+		return 0, io.EOF
+	}
+	for end := time.Now().Add(30 * time.Second); !strings.Contains(u.out.String(), u.ready); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(end) {
+			return 0, io.EOF
+		}
+	}
+	time.Sleep(2 * time.Second) // Claude Code connects to the browser only now
+	n := copy(p, u.keys[0])
+	u.keys = u.keys[1:]
+	return n, nil
+}
+
+func shellQuote(args []string) string {
+	q := make([]string, len(args))
+	for i, a := range args {
+		q[i] = "'" + a + "'"
+	}
+	return strings.Join(q, " ")
 }
 
 const allowClick = "[tools.browser]\nclick = \"approve\"\n"
@@ -285,144 +339,151 @@ func onPage(tool string, kv ...any) step {
 
 // spec: URL-1, URL-4, JS-4, APR-3, LOG-1, LOG-2
 func TestBrowsingStaysInsideAllowedURLs(t *testing.T) {
-	t.Parallel()
-	s := newSite(t)
-	l := newLLM(t,
-		do("new_page", "url", s.url("/ok/page")),
-		onPage("take_snapshot"),
-		clickButton,
-		do("new_page", "url", s.url("/forbidden/direct")),
-		do("new_page", "url", s.url("/ok/redirect")),
-		do("new_page", "url", "https://example.com/"),
-		onPage("take_snapshot"),
-	)
-	r := run(t, l, s, allowClick)
-	if len(l.outputs) != 7 {
-		t.Fatalf("%d of 7 tool calls ran", len(l.outputs))
-	}
-	if !strings.Contains(l.outputs[1], "hello fixture") || !strings.Contains(l.outputs[1], "page script ran") {
-		t.Error("the allowed page did not work")
-	}
-	if !strings.Contains(l.outputs[2], "was clicked") {
-		t.Error("click did not work")
-	}
-	if s.visited("/forbidden") {
-		t.Errorf("a forbidden URL was requested: %v", s.hits)
-	}
-	if strings.Contains(strings.Join(l.outputs, ""), "SECRET CONTENT") {
-		t.Error("forbidden content was read")
-	}
-	if !strings.Contains(r.out, "finished") || !strings.Contains(r.log, `"component":"tool","action":"allow"`) {
-		t.Error("unexpected output or log")
-	}
-	if !strings.Contains(strings.Join(l.outputs, ""), "not in allowed_urls): ") || !strings.Contains(strings.Join(l.outputs, ""), "blocked.test") {
-		t.Error("the LLM was not told what was blocked")
-	}
-	if !strings.Contains(r.log, `"component":"browser","action":"block","target":"blocked.test"`) {
-		t.Error("the host missing from the page was not logged")
-	}
-	for _, secret := range []string{"/ok/", "/x.js", "hello", "uid"} {
-		if strings.Contains(r.log, secret) {
-			t.Errorf("the log contains %q", secret)
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		s := newSite(t)
+		l := newLLM(t, a,
+			do("new_page", "url", s.url("/ok/page")),
+			onPage("take_snapshot"),
+			clickButton,
+			do("new_page", "url", s.url("/forbidden/direct")),
+			do("new_page", "url", s.url("/ok/redirect")),
+			do("new_page", "url", "https://example.com/"),
+			onPage("take_snapshot"),
+		)
+		r := run(t, l, s, allowClick)
+		if len(l.outputs) != 7 {
+			t.Fatalf("%d of 7 tool calls ran", len(l.outputs))
 		}
-	}
+		if !strings.Contains(l.outputs[1], "hello fixture") || !strings.Contains(l.outputs[1], "page script ran") {
+			t.Error("the allowed page did not work")
+		}
+		if !strings.Contains(l.outputs[2], "was clicked") {
+			t.Error("click did not work")
+		}
+		if s.visited("/forbidden") {
+			t.Errorf("a forbidden URL was requested: %v", s.hits)
+		}
+		if strings.Contains(strings.Join(l.outputs, ""), "SECRET CONTENT") {
+			t.Error("forbidden content was read")
+		}
+		if !strings.Contains(r.out, "finished") || !strings.Contains(r.log, `"component":"tool","action":"allow"`) {
+			t.Error("unexpected output or log")
+		}
+		if !strings.Contains(strings.Join(l.outputs, ""), "not in allowed_urls): ") || !strings.Contains(strings.Join(l.outputs, ""), "blocked.test") {
+			t.Error("the LLM was not told what was blocked")
+		}
+		if !strings.Contains(r.log, `"component":"browser","action":"block","target":"blocked.test"`) {
+			t.Error("the host missing from the page was not logged")
+		}
+		for _, secret := range []string{"/ok/", "/x.js", "hello", "uid"} {
+			if strings.Contains(r.log, secret) {
+				t.Errorf("the log contains %q", secret)
+			}
+		}
+	})
 }
 
 // spec: TOOL-1, TOOL-3, JS-1, JS-2, JS-3
 func TestLLMCannotUseForbiddenTools(t *testing.T) {
-	for name, st := range map[string]step{
-		"shell":      do("exec_command", "cmd", "id"),
-		"javascript": do("evaluate_script", "function", "() => 1"),
-		"js url":     do("new_page", "url", "javascript:alert(1)"),
-		"initScript": onPage("navigate_page", "url", "http://x/", "initScript", "alert(1)"),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			l := newLLM(t, st)
-			r := run(t, l, newSite(t), "")
-			if len(l.outputs) != 0 || strings.Contains(r.out, "uid=") {
-				t.Error("the tool ran")
-			}
-			if !strings.Contains(r.out, "iaa blocked") || !strings.Contains(r.log, `"component":"tool","action":"block"`) {
-				t.Error("the block was not reported")
-			}
-			for _, n := range l.tools {
-				if strings.Contains(n, "mcp_resource") || strings.Contains(n, "exec") {
-					t.Errorf("the LLM was offered %s", n)
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		steps := map[string]step{
+			"javascript": do("evaluate_script", "function", "() => 1"),
+			"js url":     do("new_page", "url", "javascript:alert(1)"),
+			"initScript": onPage("navigate_page", "url", "http://x/", "initScript", "alert(1)"),
+			"own tool":   do(a.foreignTools[0], "cmd", "id", "command", "id"),
+		}
+		for name, st := range steps {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				l := newLLM(t, a, st)
+				r := run(t, l, newSite(t), "")
+				if len(l.outputs) != 0 || strings.Contains(r.out, "uid=") {
+					t.Error("the tool ran")
 				}
-			}
-		})
-	}
+				if !strings.Contains(r.out, "iaa blocked") || !strings.Contains(r.log, `"component":"tool","action":"block"`) {
+					t.Error("the block was not reported")
+				}
+				for _, n := range l.tools {
+					if info, ok := policy.BrowserTools[n]; !ok || !info.Default {
+						t.Errorf("the LLM was offered %s", n)
+					}
+				}
+			})
+		}
+	})
 }
 
 // spec: APR-1, APR-2
 func TestActionsNeedApproval(t *testing.T) {
-	t.Parallel()
-	s := newSite(t)
-	l := newLLM(t, do("new_page", "url", s.url("/ok/page")), onPage("take_snapshot"), clickButton, onPage("take_snapshot"))
-	run(t, l, s, "") // nobody is there to approve, so click must not happen
-	if len(l.outputs) != 4 || !strings.Contains(l.outputs[1], "hello fixture") {
-		t.Fatalf("setup failed: %d outputs", len(l.outputs))
-	}
-	if strings.Contains(l.outputs[3], "was clicked") {
-		t.Error("the click ran without approval")
-	}
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		s := newSite(t)
+		l := newLLM(t, a, do("new_page", "url", s.url("/ok/page")), onPage("take_snapshot"), clickButton, onPage("take_snapshot"))
+		run(t, l, s, "") // nobody is there to approve, so click must not happen
+		if len(l.outputs) != 4 || !strings.Contains(l.outputs[1], "hello fixture") {
+			t.Fatalf("setup failed: %d outputs", len(l.outputs))
+		}
+		if strings.Contains(l.outputs[3], "was clicked") {
+			t.Error("the click ran without approval")
+		}
+	})
 }
 
 // The interactive screen adds tools of its own, so it needs its own test.
 // spec: TOOL-1, TOOL-5, TOOL-6, APR-1, APR-2
 func TestInteractiveScreen(t *testing.T) {
-	t.Parallel()
-	s := newSite(t)
-	l := newLLM(t, do("new_page", "url", s.url("/ok/page")), onPage("take_screenshot"), onPage("take_snapshot"), clickButton)
-	r := run(t, l, s, "[tools.builtin]\nallow = [\"update_plan\", \"request_user_input\"]\n",
-		"timeout", "15", "script", "-qec", "stty cols 120 rows 40; codex go", "/dev/null")
-	if len(l.outputs) != 3 || !strings.Contains(l.outputs[2], "hello fixture") {
-		t.Errorf("%d tool calls ran; want 3, with the click waiting for approval", len(l.outputs))
-	}
-	if !strings.Contains(r.out, "Allow") {
-		t.Error("no approval was requested")
-	}
-	want := map[string]bool{"update_plan": true, "request_user_input": true}
-	for name, info := range policy.BrowserTools {
-		if info.Default {
-			want[name] = true
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		s := newSite(t)
+		l := newLLM(t, a, do("new_page", "url", s.url("/ok/page")), onPage("take_screenshot"), onPage("take_snapshot"), clickButton)
+		r := run(t, l, s, a.allowBuiltin(),
+			screen, "timeout", "25")
+		if len(l.outputs) != 3 || !strings.Contains(l.outputs[2], "hello fixture") {
+			t.Errorf("%d tool calls ran; want 3, with the click waiting for approval", len(l.outputs))
 		}
-	}
-	for _, n := range l.tools {
-		if !want[n] {
-			t.Errorf("unexpected tool %s", n)
+		if !strings.Contains(r.out, a.approval) {
+			t.Error("no approval was requested")
 		}
-		delete(want, n)
-	}
-	if len(want) != 0 {
-		t.Errorf("missing tools: %v", want)
-	}
+		want := map[string]bool{a.builtin[0]: true, a.builtin[1]: true}
+		for name, info := range policy.BrowserTools {
+			if info.Default {
+				want[name] = true
+			}
+		}
+		for _, n := range l.tools {
+			if !want[n] {
+				t.Errorf("unexpected tool %s", n)
+			}
+			delete(want, n)
+		}
+		if len(want) != 0 {
+			t.Errorf("missing tools: %v", want)
+		}
+	})
 }
 
 // spec: PROF-2, FS-3
 func TestProfileIsDiscarded(t *testing.T) {
-	t.Parallel()
-	s := newSite(t) // the same origin for both sessions
-	for i := range 2 {
-		l := newLLM(t, do("new_page", "url", s.url("/ok/page")), onPage("take_snapshot"), do("new_page", "url", s.url("/ok/page")), onPage("take_snapshot"))
-		r := run(t, l, s, "")
-		if len(l.outputs) != 4 {
-			t.Fatal("tool calls did not run")
-		}
-		if !strings.Contains(l.outputs[1], "cookie:[]") {
-			t.Errorf("session %d started with a cookie", i)
-		}
-		if !strings.Contains(l.outputs[3], "remember-me") {
-			t.Error("the fixture cookie does not work, so this test proves nothing")
-		}
-		for _, what := range [][]string{{"ps", "-aq"}, {"network", "ls", "-q"}, {"volume", "ls", "-q"}} {
-			out, err := exec.Command("docker", append(what, "--filter", "label=dev.iaa.session="+r.id)...).Output()
-			if err != nil || len(bytes.TrimSpace(out)) != 0 {
-				t.Errorf("left behind after the session: %v %s %v", what, out, err)
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		s := newSite(t) // the same origin for both sessions
+		for i := range 2 {
+			l := newLLM(t, a, do("new_page", "url", s.url("/ok/page")), onPage("take_snapshot"), do("new_page", "url", s.url("/ok/page")), onPage("take_snapshot"))
+			r := run(t, l, s, "")
+			if len(l.outputs) != 4 {
+				t.Fatal("tool calls did not run")
+			}
+			if !strings.Contains(l.outputs[1], "cookie:[]") {
+				t.Errorf("session %d started with a cookie", i)
+			}
+			if !strings.Contains(l.outputs[3], "remember-me") {
+				t.Error("the fixture cookie does not work, so this test proves nothing")
+			}
+			for _, what := range [][]string{{"ps", "-aq"}, {"network", "ls", "-q"}, {"volume", "ls", "-q"}} {
+				out, err := exec.Command("docker", append(what, "--filter", "label=dev.iaa.session="+r.id)...).Output()
+				if err != nil || len(bytes.TrimSpace(out)) != 0 {
+					t.Errorf("left behind after the session: %v %s %v", what, out, err)
+				}
 			}
 		}
-	}
+	})
 }
 
 // escapeJS assumes the worst case: arbitrary code runs in the agent container.
@@ -448,12 +509,13 @@ const bad=[];
 
 // spec: NET-1, NET-2, NET-3, NET-5, FS-1, FS-2, LOG-3
 func TestArbitraryCodeCannotEscape(t *testing.T) {
-	t.Parallel()
-	l, s := newLLM(t), newSite(t)
-	r := run(t, l, s, "", "node", "-e", escapeJS, port(l.Server), port(s.Server))
-	if !strings.Contains(r.out, "CONTAINED") {
-		t.Error("not contained")
-	}
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		l, s := newLLM(t, a), newSite(t)
+		r := run(t, l, s, "", "node", "-e", escapeJS, port(l.Server), port(s.Server))
+		if !strings.Contains(r.out, "CONTAINED") {
+			t.Error("not contained")
+		}
+	})
 }
 
 // mcpJS talks to the MCP server directly, without the relay in between, to
@@ -480,27 +542,30 @@ const call=(name,a)=>rpc('tools/call',{name,arguments:a});
 
 // spec: URL-1, JS-1, JS-2, PROF-1
 func TestBrowserServerHoldsWithoutRelay(t *testing.T) {
-	t.Parallel()
-	l, s := newLLM(t), newSite(t)
-	c := &config.Config{}
-	c.Browser.AllowedURLs = []string{s.url("/ok/*")}
-	r := run(t, l, s, "", append([]string{"node", "-e", mcpJS, "--", s.url("/ok/page"), s.url("/forbidden/x")}, c.MCPArgs()...)...)
-	if !strings.Contains(r.out, "HOLDS") {
-		t.Error("the browser restrictions did not hold")
-	}
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		l, s := newLLM(t, a), newSite(t)
+		c := &config.Config{}
+		c.Browser.AllowedURLs = []string{s.url("/ok/*")}
+		r := run(t, l, s, "", append([]string{"node", "-e", mcpJS, "--", s.url("/ok/page"), s.url("/forbidden/x")}, c.MCPArgs()...)...)
+		if !strings.Contains(r.out, "HOLDS") {
+			t.Error("the browser restrictions did not hold")
+		}
+	})
 }
 
 // spec: LLM-3
 func TestWrongModelDoesNotStart(t *testing.T) {
-	t.Parallel()
-	l := newLLM(t)
-	c := &config.Config{}
-	c.LLM.BaseURL, c.LLM.Model = "http://host.docker.internal:"+port(l.Server)+"/v1", "other"
-	c.Browser.AllowedURLs = []string{"https://example.com/*"}
-	started := false
-	err := session.Run(context.Background(), session.Options{Config: c, Command: []string{"true"}, Stderr: os.Stderr,
-		Ready: func(session.Info) { started = true }})
-	if err == nil || !strings.Contains(err.Error(), "no model") || started {
-		t.Errorf("err=%v started=%v", err, started)
-	}
+	eachAgent(t, func(t *testing.T, a agentCase) {
+		l := newLLM(t, a)
+		c := &config.Config{}
+		c.Agent.Name = a.name
+		c.LLM.BaseURL, c.LLM.Model = "http://host.docker.internal:"+port(l.Server)+"/v1", "other"
+		c.Browser.AllowedURLs = []string{"https://example.com/*"}
+		started := false
+		err := session.Run(context.Background(), session.Options{Config: c, Command: []string{"true"}, Stderr: os.Stderr,
+			Ready: func(session.Info) { started = true }})
+		if err == nil || !strings.Contains(err.Error(), "no model") || started {
+			t.Errorf("err=%v started=%v", err, started)
+		}
+	})
 }

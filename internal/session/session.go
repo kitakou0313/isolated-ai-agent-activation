@@ -33,7 +33,7 @@ const (
 
 type Options struct {
 	Config *config.Config
-	// Command runs in the agent container once the self-check has passed.
+	// Command replaces the agent in its container, for tests.
 	Command        []string
 	TTY            bool
 	Stdin          io.Reader
@@ -53,7 +53,7 @@ type Info struct {
 // Run starts a session, waits for the agent to exit, and cleans up. The
 // cleanup also happens when ctx is cancelled.
 func Run(ctx context.Context, o Options) (err error) {
-	tag, err := EnsureImages(ctx, o.Stderr)
+	tag, err := EnsureImages(ctx, o.Stderr, o.Config.Agent.Name)
 	if err != nil {
 		return err
 	}
@@ -125,10 +125,14 @@ func Run(ctx context.Context, o Options) (err error) {
 		st.ContextLength = o.Config.LLM.ContextWindow
 	}
 
-	codex, err := o.Config.CodexTOML(st.ContextLength)
+	launch, err := o.Config.Launch(st.ContextLength)
 	if err != nil {
 		return err
 	}
+	if o.Command != nil {
+		launch.Command = o.Command
+	}
+	files, _ := json.Marshal(launch.Files)
 	mcpArgs, _ := json.Marshal(o.Config.MCPArgs())
 	password := randomText(8, "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789")
 	args = append([]string{"run", "--rm", "-i", "--init", "--name", name + "-agent",
@@ -137,12 +141,15 @@ func Run(ctx context.Context, o Options) (err error) {
 		"--pids-limit=2048", "--memory=4g", "--shm-size=1g",
 		"--tmpfs", "/tmp:rw,nosuid,nodev,size=2g,mode=1777",
 		"--tmpfs", "/home/agent:rw,nosuid,nodev,size=1g,uid=1000,gid=1000,mode=700",
-		"-e", "IAA_POLICY", "-e", "IAA_MCP_ARGS", "-e", "IAA_CODEX_CONFIG", "-e", "IAA_VNC_PASSWORD",
+		"-e", "IAA_POLICY", "-e", "IAA_MCP_ARGS", "-e", "IAA_FILES", "-e", "IAA_VNC_PASSWORD",
 		"-e", "TERM", "-e", "COLORTERM", "-e", "LANG=C.UTF-8"}, hardening...)
 	if o.TTY {
 		args = append(args, "-t")
 	}
-	args = append(append(args, "iaa-agent:"+tag), o.Command...)
+	for k, v := range launch.Env {
+		args = append(args, "-e", k+"="+v)
+	}
+	args = append(append(args, agentImage(o.Config.Agent.Name)+":"+tag), launch.Command...)
 
 	if o.Ready != nil {
 		o.Ready(Info{ID: id, LogPath: logPath, ContextLength: st.ContextLength,
@@ -151,7 +158,7 @@ func Run(ctx context.Context, o Options) (err error) {
 	}
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Env = append(os.Environ(), "IAA_POLICY="+string(pol), "IAA_MCP_ARGS="+string(mcpArgs),
-		"IAA_CODEX_CONFIG="+codex, "IAA_VNC_PASSWORD="+password)
+		"IAA_FILES="+string(files), "IAA_VNC_PASSWORD="+password)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.Stdin, o.Stdout, o.Stderr
 	return cmd.Run()
 }
@@ -236,8 +243,11 @@ func alive(pid string) bool {
 	return err != nil || n <= 0 || !errors.Is(syscall.Kill(n, 0), syscall.ESRCH)
 }
 
-// EnsureImages builds both images unless this exact version already exists.
-func EnsureImages(ctx context.Context, progress io.Writer) (string, error) {
+func agentImage(agent string) string { return "iaa-agent-" + agent }
+
+// EnsureImages builds the gateway's image and those of the given agents, unless
+// this exact version already exists. It returns their common tag.
+func EnsureImages(ctx context.Context, progress io.Writer, agents ...string) (string, error) {
 	h := sha256.New()
 	err := fs.WalkDir(iaa.BuildContext, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -253,7 +263,11 @@ func EnsureImages(ctx context.Context, progress io.Writer) (string, error) {
 	}
 	tag := hex.EncodeToString(h.Sum(nil))[:12]
 	dir := ""
-	for _, target := range []string{"gateway", "agent"} {
+	targets := []string{"gateway"}
+	for _, a := range agents {
+		targets = append(targets, "agent-"+a)
+	}
+	for _, target := range targets {
 		ref := "iaa-" + target + ":" + tag
 		if _, err := docker(ctx, "image", "inspect", "--format", "{{.Id}}", ref); err == nil {
 			continue

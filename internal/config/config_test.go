@@ -5,11 +5,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/BurntSushi/toml"
 )
 
 const valid = `
+[agent]
+name = "codex"
 [llm]
 base_url = "http://host.docker.internal:1234/v1"
 model = "m"
@@ -23,7 +23,7 @@ func load(t *testing.T, s string) (*Config, error) {
 	return Load(p)
 }
 
-// spec: CFG-1, URL-2, NET-5, TOOL-4
+// spec: AGT-1, CFG-1, URL-2, NET-5, TOOL-4, APR-3
 func TestRejects(t *testing.T) {
 	for name, s := range map[string]string{
 		"empty":             "",
@@ -39,6 +39,11 @@ func TestRejects(t *testing.T) {
 		"javascript":        valid + "[tools.browser]\nevaluate_script = \"prompt\"\n",
 		"bad mode":          valid + "[tools.browser]\nclick = \"yes\"\n",
 		"shell":             valid + "[tools.builtin]\nallow = [\"exec_command\"]\n",
+		"no agent":          strings.Replace(valid, "[agent]\nname = \"codex\"", "", 1),
+		"unknown agent":     strings.Replace(valid, "codex", "gemini", 1),
+		"other's builtin":   valid + "[tools.builtin]\nallow = [\"TodoWrite\"]\n",
+		"unsupported mode":  strings.Replace(valid, "codex", "claude", 1) + "[tools.browser]\nclick = \"auto\"\n",
+		"claude's shell":    strings.Replace(valid, "codex", "claude", 1) + "[tools.builtin]\nallow = [\"Bash\"]\n",
 		"browser as builtn": valid + "[tools.builtin]\nallow = [\"click\"]\n",
 	} {
 		if _, err := load(t, s); err == nil {
@@ -48,7 +53,7 @@ func TestRejects(t *testing.T) {
 }
 
 // spec: TOOL-5, APR-3
-func TestToolsAndCodexConfig(t *testing.T) {
+func TestToolModes(t *testing.T) {
 	c, err := load(t, valid+"[tools.browser]\nclick = \"auto\"\ndrag = \"deny\"\nlist_console_messages = \"prompt\"\n[tools.builtin]\nallow = [\"update_plan\"]\n")
 	if err != nil {
 		t.Fatal(err)
@@ -59,17 +64,6 @@ func TestToolsAndCodexConfig(t *testing.T) {
 	}
 	if _, ok := m["drag"]; ok {
 		t.Error("drag was not denied")
-	}
-	s, err := c.CodexTOML(4096)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var back map[string]any
-	if _, err := toml.Decode(s, &back); err != nil {
-		t.Fatal(err)
-	}
-	if back["features"].(map[string]any)["shell_tool"] != false || back["model_context_window"] != int64(4096) {
-		t.Errorf("codex config:\n%s", s)
 	}
 	if err := c.Policy().Validate(); err != nil {
 		t.Error(err)
