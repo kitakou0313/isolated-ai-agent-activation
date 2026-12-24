@@ -434,7 +434,7 @@ func leftovers(t *testing.T, id string) (n int) {
 	return n
 }
 
-// spec: FS-3, FS-4, VIEW-2, LOG-3
+// spec: FS-3, FS-4, VIEW-2, VIEW-4, LOG-3
 func TestInterruptedAndCrashedSessionsAreCleanedUp(t *testing.T) {
 	t.Parallel()
 	a := agents[0] // any will do
@@ -454,6 +454,22 @@ func TestInterruptedAndCrashedSessionsAreCleanedUp(t *testing.T) {
 	}
 	if running == "" {
 		t.Fatal("the session did not start")
+	}
+
+	view := func() string {
+		views, err := session.Views(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range views {
+			if v.ID == running {
+				return v.URL
+			}
+		}
+		return ""
+	}
+	if got := view(); got != l.info.ViewerURL {
+		t.Error("the running session's view was not found again") // the URL holds a password
 	}
 
 	// What a crashed iaa leaves behind: resources owned by a dead process.
@@ -476,6 +492,10 @@ func TestInterruptedAndCrashedSessionsAreCleanedUp(t *testing.T) {
 	r := <-done
 	if n := leftovers(t, running); n != 0 {
 		t.Errorf("%d resources left after an interrupt", n)
+	}
+
+	if view() != "" {
+		t.Error("the view of an ended session is still listed")
 	}
 
 	// A second session shares neither the password nor the log.

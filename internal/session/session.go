@@ -153,14 +153,52 @@ func Run(ctx context.Context, o Options) (err error) {
 
 	if o.Ready != nil {
 		o.Ready(Info{ID: id, LogPath: logPath, ContextLength: st.ContextLength,
-			// The part after "#" is not sent over the network.
-			ViewerURL: fmt.Sprintf("http://%s/vnc.html#autoconnect=true&resize=scale&password=%s", strings.Fields(port)[0], password)})
+			ViewerURL: viewerURL(port, password)})
 	}
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Env = append(os.Environ(), "IAA_POLICY="+string(pol), "IAA_MCP_ARGS="+string(mcpArgs),
 		"IAA_FILES="+string(files), "IAA_VNC_PASSWORD="+password)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.Stdin, o.Stdout, o.Stderr
 	return cmd.Run()
+}
+
+// viewerURL takes the output of "docker port".
+func viewerURL(port, password string) string {
+	addr, _, _ := strings.Cut(port, "\n")
+	// The part after "#" is not sent over the network.
+	return fmt.Sprintf("http://%s/vnc.html#autoconnect=true&resize=scale&password=%s", addr, password)
+}
+
+// View is the browser view of a running session.
+type View struct{ ID, URL string }
+
+// Views finds the browser views of all running sessions, newest first.
+func Views(ctx context.Context) ([]View, error) {
+	out, err := docker(ctx, "ps", "--filter", "label="+label, "--format", fmt.Sprintf("{{.Names}} {{.Label %q}}", label))
+	if err != nil {
+		return nil, err
+	}
+	var views []View
+	for _, line := range strings.Split(out, "\n") {
+		name, id, _ := strings.Cut(line, " ")
+		if name != "iaa-"+id+"-agent" {
+			continue
+		}
+		env, err := docker(ctx, "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", name)
+		if err != nil {
+			continue // it has just ended
+		}
+		port, err := docker(ctx, "port", "iaa-"+id+"-gateway", "6080/tcp")
+		if err != nil {
+			continue
+		}
+		for _, v := range strings.Split(env, "\n") {
+			if password, ok := strings.CutPrefix(v, "IAA_VNC_PASSWORD="); ok {
+				views = append(views, View{ID: id, URL: viewerURL(port, password)})
+			}
+		}
+	}
+	return views, nil
 }
 
 func createLog(id string) (string, error) {

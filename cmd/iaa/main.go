@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"sort"
+	"strings"
 	"syscall"
 
 	"iaa/internal/config"
@@ -19,6 +20,7 @@ import (
 const usage = `usage:
   iaa run <config.toml>     start the agent in an isolated environment
   iaa check <config.toml>   validate a config and show what it allows
+  iaa view [session]        open the browser view of a running session
   iaa clean                 remove leftovers of crashed sessions
 `
 
@@ -48,6 +50,20 @@ func run(args []string) error {
 		ids, err := session.Clean(ctx)
 		fmt.Printf("removed %d session(s)\n", len(ids))
 		return err
+	case (len(args) == 1 || len(args) == 2) && args[0] == "view":
+		views, err := session.Views(ctx)
+		if err != nil {
+			return err
+		}
+		v, err := pickView(views, strings.Join(args[1:], ""))
+		if err != nil {
+			return err
+		}
+		fmt.Println(v.URL)
+		if err := exec.CommandContext(ctx, "open", v.URL).Run(); err != nil {
+			fmt.Fprintln(os.Stderr, "iaa: could not start a browser; open the address above yourself")
+		}
+		return nil
 	case len(args) == 2 && args[0] == "check":
 		c, err := config.Load(args[1])
 		if err != nil {
@@ -67,7 +83,7 @@ func run(args []string) error {
 			Config: c, TTY: true,
 			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 			Ready: func(i session.Info) {
-				fmt.Printf("Browser view: %s\nLog:          %s\n", i.ViewerURL, i.LogPath)
+				fmt.Printf("Browser view: %s\n              (or run \"iaa view\" in another terminal)\nSession:      %s\nLog:          %s\n", i.ViewerURL, i.ID, i.LogPath)
 				switch {
 				case i.ContextLength == 0:
 					fmt.Println("Note: the model's context length is unknown; set context_window in [llm] if long sessions fail.")
@@ -81,6 +97,24 @@ func run(args []string) error {
 	fmt.Fprint(os.Stderr, usage)
 	os.Exit(2)
 	return nil
+}
+
+// pickView chooses the session to show; without an ID there must be only one.
+func pickView(views []session.View, id string) (session.View, error) {
+	var ids []string
+	for _, v := range views {
+		if v.ID == id || id == "" && len(views) == 1 {
+			return v, nil
+		}
+		ids = append(ids, v.ID)
+	}
+	switch {
+	case len(views) == 0:
+		return session.View{}, errors.New("no session is running")
+	case id != "":
+		return session.View{}, fmt.Errorf("no running session %q; there are: %s", id, strings.Join(ids, ", "))
+	}
+	return session.View{}, fmt.Errorf("several sessions are running; choose one with \"iaa view <session>\": %s", strings.Join(ids, ", "))
 }
 
 func describe(c *config.Config) {
