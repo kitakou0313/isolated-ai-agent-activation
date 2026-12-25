@@ -27,6 +27,7 @@ type agentCase struct {
 	builtin      []string // its own tools that can be allowed
 	foreignTools []string // its own tools that cannot
 	ready        string   // text on the screen once it takes a prompt; if empty, the prompt is given at the start
+	started      string   // text on the screen that shows the agent has started
 	approval     string   // text on the screen when it asks
 	approve      string   // keys that allow a call once
 	approveAll   string   // keys that try to allow later calls, too
@@ -89,6 +90,7 @@ var agents = []agentCase{
 		},
 		builtin:      []string{"update_plan", "request_user_input"},
 		foreignTools: []string{"exec_command", "apply_patch"},
+		started:      "OpenAI Codex",
 		approval:     "Allow",
 		approve:      "\r", // "Allow" is preselected
 		refuse:       []string{"2", "\r"},
@@ -150,6 +152,7 @@ var agents = []agentCase{
 		builtin:      []string{"TodoWrite", "AskUserQuestion"},
 		foreignTools: []string{"Bash", "Read", "WebFetch"},
 		ready:        "for shortcuts",
+		started:      "for shortcuts",
 		approval:     "Do you want to proceed?",
 		approve:      "1",
 		approveAll:   "2", // "Yes, and don't ask again"

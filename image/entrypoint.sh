@@ -22,5 +22,11 @@ iaa-guard netlog >/tmp/iaa/netlog.log 2>&1 &
 iaa-guard selfcheck
 unset IAA_POLICY IAA_MCP_ARGS
 
+# The agent's screen will cover what iaa printed so far.
+if [ -t 0 ]; then
+  read -rsp 'Press Enter to start the agent (Ctrl-C to quit)...' _
+  echo
+fi
+
 cd ~/work
 exec "$@"

@@ -26,7 +26,10 @@ import (
 	"iaa/internal/session"
 )
 
-var imageTag string
+var (
+	imageTag  string
+	iaaBinary string
+)
 
 func TestMain(m *testing.M) {
 	var err error
@@ -36,6 +39,11 @@ func TestMain(m *testing.M) {
 	}
 	dir, _ := os.MkdirTemp("", "iaa-e2e-")
 	os.Setenv("XDG_STATE_HOME", dir)
+	iaaBinary = filepath.Join(dir, "bin", "iaa")
+	if out, err := exec.Command("go", "build", "-o", iaaBinary, "../cmd/iaa").CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n%s", err, out)
+		os.Exit(1)
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -211,11 +219,20 @@ func run(t *testing.T, l *llm, s *site, extra string, command ...string) result 
 	return runWith(t, context.Background(), strings.NewReader(""), l, s, extra, command...)
 }
 
-func runWith(t *testing.T, ctx context.Context, stdin io.Reader, l *llm, s *site, extra string, command ...string) result {
+// writeConfig returns the path of a config that allows the site's /ok/.
+func writeConfig(t *testing.T, a agentCase, l *llm, s *site, extra string) string {
 	t.Helper()
 	f := filepath.Join(t.TempDir(), "c.toml")
-	os.WriteFile(f, []byte(fmt.Sprintf("[agent]\nname = %q\n[llm]\nbase_url = \"http://host.docker.internal:%s/v1\"\nmodel = \"fake\"\n[browser]\nallowed_urls = [%q]\n%s",
-		l.agent.name, port(l.Server), s.url("/ok/*"), extra)), 0o600)
+	if err := os.WriteFile(f, []byte(fmt.Sprintf("[agent]\nname = %q\n[llm]\nbase_url = \"http://host.docker.internal:%s/v1\"\nmodel = \"fake\"\n[browser]\nallowed_urls = [%q]\n%s",
+		a.name, port(l.Server), s.url("/ok/*"), extra)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func runWith(t *testing.T, ctx context.Context, stdin io.Reader, l *llm, s *site, extra string, command ...string) result {
+	t.Helper()
+	f := writeConfig(t, l.agent, l, s, extra)
 	l.config = f
 	c, err := config.Load(f)
 	if err != nil {
