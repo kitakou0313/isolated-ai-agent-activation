@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// checks: 設定ファイルの書き込み先はホームディレクトリの内側に限られる。外側のパスはエラーとなる。書き込んだファイルの権限は所有者のみである。
 // spec: FS-2
 func TestInstallWritesOnlyBelowHome(t *testing.T) {
 	home := t.TempDir()

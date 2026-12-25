@@ -8,6 +8,7 @@ import (
 	"iaa/internal/policy"
 )
 
+// checks: すべてのエージェントに、LLMとの通信形式の実装が1つずつ存在する。未知のエージェントの実装は存在しない。
 // spec: AGT-1
 func TestEveryAgentHasADialect(t *testing.T) {
 	for _, name := range policy.AgentNames() {
@@ -21,6 +22,7 @@ func TestEveryAgentHasADialect(t *testing.T) {
 }
 
 // The self-check relies on this to tell a working relay from a broken one.
+// checks: 起動時の検査用の要求のうち、中継は正しい要求のみをLLMに転送する。別のモデルと許可外のツールを含む要求は拒否する。
 // spec: CHK-1, TOOL-2, LLM-2
 func TestProbesAreRefusedOnlyWhenTheyShouldBe(t *testing.T) {
 	for _, name := range policy.AgentNames() {

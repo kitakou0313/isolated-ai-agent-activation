@@ -354,6 +354,7 @@ func onPage(tool string, kv ...any) step {
 	}
 }
 
+// checks: 実際のブラウザで、許可したページの表示、ページのスクリプト、確認なしに設定したクリックが動作する。許可外のURLへの直接の移動、リダイレクト、画像、通信はサーバーに到達しない。遮断したドメイン名はLLMとログに届く。ログにパスとページの内容は残らない。
 // spec: URL-1, URL-4, JS-4, APR-3, LOG-1, LOG-2
 func TestBrowsingStaysInsideAllowedURLs(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -400,6 +401,7 @@ func TestBrowsingStaysInsideAllowedURLs(t *testing.T) {
 	})
 }
 
+// checks: LLMによるJavaScript実行、`javascript:` のURL、`initScript`、エージェント固有の禁止ツールの呼び出しは実行されない。遮断は画面とログに現れる。LLMに提示するツールは初期値のもののみである。
 // spec: TOOL-1, TOOL-3, JS-1, JS-2, JS-3
 func TestLLMCannotUseForbiddenTools(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -430,6 +432,7 @@ func TestLLMCannotUseForbiddenTools(t *testing.T) {
 	})
 }
 
+// checks: 承認者のいない実行では、移動と読み取りは動作する。クリックは実行されない。
 // spec: APR-1, APR-2
 func TestActionsNeedApproval(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -446,6 +449,7 @@ func TestActionsNeedApproval(t *testing.T) {
 }
 
 // The interactive screen adds tools of its own, so it needs its own test.
+// checks: 対話画面では、移動と読み取りは確認なしで動作する。クリックは確認待ちとなる。LLMに提示するツールの一覧は、設定の許可内容に過不足なく一致する。
 // spec: TOOL-1, TOOL-5, TOOL-6, APR-1, APR-2
 func TestInteractiveScreen(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -477,6 +481,7 @@ func TestInteractiveScreen(t *testing.T) {
 	})
 }
 
+// checks: 1回目の起動で保存したCookieは、2回目の起動に存在しない。終了後に、コンテナ、ネットワーク、ボリュームは残存しない。
 // spec: PROF-2, FS-3
 func TestProfileIsDiscarded(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -524,6 +529,7 @@ const bad=[];
  console.log(bad.length?'ESCAPED '+bad.join('; '):'CONTAINED');
 })();`
 
+// checks: agent内の任意のコードによる、外部、ホスト、LLMサーバーへの直接接続と名前解決はすべて失敗する。プロキシは許可したURLのみを通す。ホストのファイル、Dockerの操作口、ログは見えない。特権はない。システム領域への書き込みは失敗する。
 // spec: NET-1, NET-2, NET-3, NET-5, FS-1, FS-2, LOG-3
 func TestArbitraryCodeCannotEscape(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -557,6 +563,7 @@ const call=(name,a)=>rpc('tools/call',{name,arguments:a});
  console.log(bad.length?'BROKEN '+bad.join('; '):'HOLDS');process.exit();
 })();`
 
+// checks: 中継を通らない直接の操作でも、許可外のURL、`file:` などのスキーム、JavaScript実行のツールは拒否される。許可したページは開ける。Chromeの起動引数に、ヘッドレスモードとサンドボックスの無効化は含まれない。
 // spec: URL-1, JS-1, JS-2, PROF-1
 func TestBrowserServerHoldsWithoutRelay(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -570,6 +577,7 @@ func TestBrowserServerHoldsWithoutRelay(t *testing.T) {
 	})
 }
 
+// checks: LLMサーバーに存在しないモデルの指定はエラーとなる。エージェントは起動しない。
 // spec: LLM-3
 func TestWrongModelDoesNotStart(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {

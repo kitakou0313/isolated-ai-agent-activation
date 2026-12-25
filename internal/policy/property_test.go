@@ -68,6 +68,7 @@ func glob(pat, s string) bool {
 	return s != "" && pat[0] == s[0] && glob(pat[1:], s[1:])
 }
 
+// checks: 生成したURLとパターンの照合結果は、別に実装した照合処理の結果に一致する。一致したURLのホストとポートは、プロキシの規則でも許可される。
 // spec: URL-1, URL-3, NET-3
 func TestPropMatchURLAgreesWithReference(t *testing.T) {
 	matched := 0
@@ -137,6 +138,7 @@ func TestPropMatchURLAgreesWithReference(t *testing.T) {
 	}
 }
 
+// checks: 任意の文字列から受理したパターンは、具体的なホスト名と有効なポートを持つ。ループバックと最上位ドメイン全体は含まれない。
 // spec: URL-2, CFG-1
 func TestPropAcceptedPatternsAreNarrow(t *testing.T) {
 	char := rapid.SampledFrom([]rune("ab.*:/@[]?#()+{}\\ 0127%-_Aé\x00\n"))
@@ -159,6 +161,7 @@ func TestPropAcceptedPatternsAreNarrow(t *testing.T) {
 	}
 }
 
+// checks: 許可の判定結果は、設定した一覧に含まれるツールのみ「許可」となる。シェルやJavaScript実行を含む一覧は、検証エラーとなる。
 // spec: TOOL-1, TOOL-4
 func TestPropOnlyListedToolsAreAllowed(t *testing.T) {
 	var names []string

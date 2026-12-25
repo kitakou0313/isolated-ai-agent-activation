@@ -84,6 +84,7 @@ func call(id int, name string) string {
 	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":{}}}`, id, name)
 }
 
+// checks: MCPサーバーのツール一覧には、許可したツールのみが残る。許可外の呼び出しはエラーとなる。その呼び出しはMCPサーバーに到達しない。
 // spec: TOOL-1, TOOL-3
 func TestPropOnlyAllowedToolsAreListedAndRun(t *testing.T) {
 	names := []string{"click", "take_snapshot", "upload_file", "evaluate_script", "Click", ""}
@@ -122,6 +123,7 @@ func TestPropOnlyAllowedToolsAreListedAndRun(t *testing.T) {
 	})
 }
 
+// checks: 一括要求、不正なJSON、名前の重複、引数のない呼び出し、応答不要の通知による呼び出しは、MCPサーバーで実行されない。
 // spec: TOOL-3
 func TestAmbiguousMessagesDoNotReachTheServer(t *testing.T) {
 	for name, line := range map[string]string{

@@ -33,6 +33,7 @@ func claudeMessages(messages string) string {
 	return `{"model":"m","stream":true,"max_tokens":9,"messages":[` + messages + `]}`
 }
 
+// checks: Claude Codeからの要求のうち、別のモデル、許可外のツール、別のエンドポイント、不正な形式のものには、400を返す。これらの要求はLLMに到達しない。
 // spec: LLM-1, LLM-2, TOOL-2
 func TestClaudeRequestRefused(t *testing.T) {
 	e := startClaude(t)
@@ -72,6 +73,7 @@ func TestClaudeRequestRefused(t *testing.T) {
 	}
 }
 
+// checks: LLMに届く要求は、許可した項目とツールのみで構成される。既知の組み込みツールと利用者の識別情報は除去される。
 // spec: TOOL-1, TOOL-2, LLM-1
 func TestClaudeRequestRebuilt(t *testing.T) {
 	e := startClaude(t, `{"type":"message_stop"}`)
@@ -171,6 +173,7 @@ func received(t interface{ Fatalf(string, ...any) }, out string) (calls []string
 	return calls, failed
 }
 
+// checks: LLMの応答のうち、許可外ツールの呼び出し、分割された `javascript:` のURL、`initScript` は、Claude Codeに到達しない。許可した呼び出しは到達する。ツールの引数はログに残らない。
 // spec: TOOL-3, JS-2, JS-3, LOG-2
 func TestClaudeResponseChecked(t *testing.T) {
 	click := toolUse(0, "mcp__chrome__click", `{"uid"`, `:"1"}`)
@@ -214,6 +217,7 @@ func TestClaudeResponseChecked(t *testing.T) {
 	}
 }
 
+// checks: 途中で終了したツールの呼び出しは、Claude Codeに到達しない。それ以前の文章は到達する。
 // spec: TOOL-3
 func TestClaudeNeverSeesAnUnfinishedCall(t *testing.T) {
 	click := toolUse(1, "mcp__chrome__click", `{"uid":"1"}`)
@@ -227,6 +231,7 @@ func TestClaudeNeverSeesAnUnfinishedCall(t *testing.T) {
 	}
 }
 
+// checks: 遮断したドメイン名は、Claude Codeのツールの結果に追記されてLLMに届く。回答済みの結果には、後の遮断は追記されない。
 // spec: URL-4
 func TestClaudeBlockedHostsExplained(t *testing.T) {
 	e := startClaude(t)
@@ -256,6 +261,7 @@ func genClaudeBlock(t *rapid.T) any {
 	return orJunk(t, "block", m)
 }
 
+// checks: 生成したClaude Codeの要求のうち、LLMに届くものは、指定したモデルと許可したツールのみを含む。拒否した要求には400を返す。その遮断はログに残る。
 // spec: LLM-2, TOOL-1, TOOL-2
 func TestPropNothingUnlistedReachesClaudesLLM(t *testing.T) {
 	forwarded := 0
@@ -326,6 +332,7 @@ func TestPropNothingUnlistedReachesClaudesLLM(t *testing.T) {
 	}
 }
 
+// checks: 生成したLLMの応答のうち、Claude Codeに届く呼び出しは、許可したツールのみである。その引数は `javascript:` のURLと `initScript` を含まない。通信の分割位置は結果に影響しない。
 // spec: TOOL-3, JS-2, JS-3
 func TestPropNoUnlistedCallReachesClaude(t *testing.T) {
 	arrived, stopped := 0, 0

@@ -25,6 +25,7 @@ func genSpec(t *rapid.T, agent string) Spec {
 	}
 }
 
+// checks: 起動コマンドは、指定したエージェントのものである。生成する設定ファイルの場所はホームディレクトリの内側に限られる。未知のエージェントはエラーとなる。
 // spec: AGT-1
 func TestEveryAgentCanBeLaunched(t *testing.T) {
 	for _, name := range policy.AgentNames() {
@@ -43,6 +44,7 @@ func TestEveryAgentCanBeLaunched(t *testing.T) {
 	}
 }
 
+// checks: 生成したCodexの設定のモデル、ツール、確認モードは、指定に一致する。MCPサーバーはブラウザ操作用の1つのみである。指定のない機能は有効化されない。
 // spec: TOOL-5, TOOL-6, APR-1, APR-2, APR-3
 func TestPropCodexConfigFollowsTheSpec(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
@@ -91,6 +93,7 @@ func TestPropCodexConfigFollowsTheSpec(t *testing.T) {
 	})
 }
 
+// checks: 生成したClaude Codeの設定のツールと確認モードは、指定に一致する。役割ごとのモデル名は、すべて指定したモデルとなる。
 // spec: LLM-2, TOOL-5, APR-1, APR-2, APR-3
 func TestPropClaudeSettingsFollowTheSpec(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {

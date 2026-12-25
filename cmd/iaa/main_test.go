@@ -7,6 +7,7 @@ import (
 	"iaa/internal/session"
 )
 
+// checks: 1つのセッションの起動中は、名前の指定なしで画面を選択できる。複数の起動中は、名前の指定が必要である。該当なしと未知の名前はエラーとなる。
 // spec: VIEW-4
 func TestPickView(t *testing.T) {
 	a, b := session.View{ID: "aaa", URL: "http://a"}, session.View{ID: "bbb", URL: "http://b"}

@@ -54,6 +54,7 @@ a.submit();b.submit();c.submit();
 </script>
 <button onclick="for(const b of ['/ok','/forbidden','http://OTHER'])window.open(b+'/popup')">Press me</button>`
 
+// checks: スタイル、画像、フレーム、フォーム、fetch、ビーコン、XHR、イベント、スクリプト、ワーカー、新しいウィンドウの11種類の読み込みは、許可URLでは成功する。許可外のパスと別のサイトには、WebSocketを含むどの要求も到達しない。
 // spec: URL-1
 func TestEveryWayOfLoadingIsRestricted(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -89,6 +90,7 @@ const matcherJS = `let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{conso
 
 // The gateway and Chrome each interpret allowed_urls. This compares the
 // gateway's matcher with the URLPattern implementation Chrome's side uses.
+// checks: 生成したURLとパターンについて、gatewayの判定は `URLPattern` の判定に一致する。`http:` と `https:` 以外に解釈されるURLは、中継の検査を通過しない。
 // spec: URL-3, JS-2
 func TestPropPatternsMeanTheSameToTheBrowser(t *testing.T) {
 	t.Parallel()
@@ -157,6 +159,7 @@ func TestPropPatternsMeanTheSameToTheBrowser(t *testing.T) {
 	}
 }
 
+// checks: クリックは、承認のたびに1回だけ実行される。「以後は確認しない」の選択後も、次のクリックは確認待ちとなる。拒否したクリックは実行されない。
 // spec: APR-2
 func TestApprovalIsAskedEveryTime(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -271,6 +274,7 @@ func viewerPassword(u string) string {
 	return p
 }
 
+// checks: 画面への接続は、正しいパスワードのみで成功する。接続先は `127.0.0.1` に限られる。手動ログイン後のページをエージェントは閲覧できる。サイトのパスワードはLLMとログに現れない。ログの読み取り権限は所有者のみである。
 // spec: VIEW-1, VIEW-2, VIEW-3, LOG-2, LOG-3
 func TestManualLoginThroughTheViewer(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -337,6 +341,7 @@ func TestManualLoginThroughTheViewer(t *testing.T) {
 	})
 }
 
+// checks: 実行中の設定ファイルでの許可URLの拡大は、許可の範囲に影響しない。起動時に許可外のURLへの要求は、拡大後もサーバーに到達しない。
 // spec: CFG-2, NET-5, URL-4
 func TestRulesAreFixedAtStart(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -358,6 +363,7 @@ func TestRulesAreFixedAtStart(t *testing.T) {
 	})
 }
 
+// checks: IPアドレスで表記したLLMサーバーへのプロキシ経由の接続には、403を返す。同じアドレスの許可したサイトには接続できる。
 // spec: NET-5
 func TestLLMIsUnreachableUnderAnotherName(t *testing.T) {
 	t.Parallel()
@@ -377,6 +383,7 @@ func TestLLMIsUnreachableUnderAnotherName(t *testing.T) {
 	}
 }
 
+// checks: 停止中のLLMサーバーの指定はエラーとなる。エージェントは起動しない。
 // spec: LLM-3
 func TestUnreachableLLMDoesNotStart(t *testing.T) {
 	t.Parallel()
@@ -394,6 +401,7 @@ func TestUnreachableLLMDoesNotStart(t *testing.T) {
 	}
 }
 
+// checks: 隔離のないコンテナでは、直接接続、名前解決、ホストのマウント、JavaScript実行、プロキシ、中継の6項目の不備を検出する。エージェントは起動しない。
 // spec: CHK-1
 func TestSelfCheckStopsABrokenSandbox(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -434,6 +442,7 @@ func leftovers(t *testing.T, id string) (n int) {
 	return n
 }
 
+// checks: 中断したセッションの資源は残存しない。`clean` は異常終了の残存物のみを削除する。実行中のセッションの資源は残る。実行中の画面のURLは再取得できる。終了後は取得できない。画面のパスワードとログファイルは起動ごとに異なる。
 // spec: FS-3, FS-4, VIEW-2, VIEW-4, LOG-3
 func TestInterruptedAndCrashedSessionsAreCleanedUp(t *testing.T) {
 	t.Parallel()
@@ -509,6 +518,7 @@ func TestInterruptedAndCrashedSessionsAreCleanedUp(t *testing.T) {
 	}
 }
 
+// checks: 各エージェントの実際のイメージで実行可能なエージェントは、対応する1つのみである。
 // spec: AGT-1
 func TestImagesContainOneAgent(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {

@@ -29,6 +29,7 @@ func genConfig(t *rapid.T) *Config {
 	return c
 }
 
+// checks: 生成した設定の受理と拒否は、ツール、確認モード、URLの規則から求めた期待値に一致する。受理した設定の許可ツールは、初期値と指定の合成に一致する。許可URLはすべてChromeの起動引数に含まれる。
 // spec: AGT-1, TOOL-4, TOOL-5, APR-3, URL-2, NET-5, CFG-1
 func TestPropAcceptedConfigs(t *testing.T) {
 	accepted := 0
@@ -83,6 +84,7 @@ func TestPropAcceptedConfigs(t *testing.T) {
 	}
 }
 
+// checks: 移動と読み取りのツールの初期値は「確認なし」である。操作のツールの初期値は「毎回確認」である。初期状態で無効なツールの初期値も「毎回確認」である。
 // spec: APR-1, APR-2
 func TestDefaultModes(t *testing.T) {
 	ask := []string{"click", "drag", "fill", "fill_form", "type_text", "press_key", "handle_dialog"}

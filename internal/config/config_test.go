@@ -23,6 +23,7 @@ func load(t *testing.T, s string) (*Config, error) {
 	return Load(p)
 }
 
+// checks: 未知の項目、必須項目の不足、不正な値、広すぎるURL、LLMサーバーを含むURL、禁止ツール、他のエージェントのツール、非対応の確認モードを含む設定は、読み込み時のエラーとなる。
 // spec: AGT-1, CFG-1, URL-2, NET-5, TOOL-4, APR-3
 func TestRejects(t *testing.T) {
 	for name, s := range map[string]string{
@@ -52,6 +53,7 @@ func TestRejects(t *testing.T) {
 	}
 }
 
+// checks: ツールごとの確認モードの指定は、初期値より優先される。`deny` を指定したツールは許可の対象から外れる。指定のないツールは初期値のままである。
 // spec: TOOL-5, APR-3
 func TestToolModes(t *testing.T) {
 	c, err := load(t, valid+"[tools.browser]\nclick = \"auto\"\ndrag = \"deny\"\nlist_console_messages = \"prompt\"\n[tools.builtin]\nallow = [\"update_plan\"]\n")

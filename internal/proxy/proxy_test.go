@@ -47,6 +47,7 @@ func raw(t *testing.T, addr, req string) int {
 	return res.StatusCode
 }
 
+// checks: 許可外のホストとポート、許可外のパスへのHTTP要求、プライベートアドレスに解決される許可ドメインへの要求には、403を返す。15件の遮断はすべてログに残る。ログにURLのパスは含まれない。
 // spec: NET-3, NET-4, LOG-1, LOG-2
 func TestDenied(t *testing.T) {
 	dns := map[string]string{

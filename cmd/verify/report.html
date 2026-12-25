@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>要件の検証結果</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1d2328;--sub:#59636e;--line:#d5dade;--soft:#f4f6f7;--good:#17683a;--bad:#b3261e;--open:#855400}
+@media (prefers-color-scheme:dark){:root{--bg:#15191c;--fg:#e4e8eb;--sub:#a0aab3;--line:#353c42;--soft:#1f2529;--good:#6fcf97;--bad:#ff8a80;--open:#f0b95a}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:960px;padding:32px 20px 64px;background:var(--bg);color:var(--fg);font:15px/1.7 system-ui,"Hiragino Sans","Noto Sans JP",sans-serif}
+h1{font-size:22px;margin:0 0 16px}
+h2{font-size:17px;margin:36px 0 8px}
+.verdict{border-left:6px solid;padding:8px 16px;background:var(--soft)}
+.verdict strong{font-size:20px}
+.good{color:var(--good)}.bad{color:var(--bad)}.open{color:var(--open)}
+.verdict p{margin:0;color:var(--fg)}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 16px;margin:16px 0}
+dt{color:var(--sub)}dd{margin:0;overflow-wrap:anywhere}
+code,pre{font-family:ui-monospace,Menlo,monospace;font-size:13px}
+code{background:var(--soft);padding:1px 4px;border-radius:3px}
+pre{background:var(--soft);padding:10px;overflow:auto;max-height:360px;white-space:pre-wrap;overflow-wrap:anywhere}
+details.req{border-top:1px solid var(--line)}
+details.req:last-of-type{border-bottom:1px solid var(--line)}
+details.req>summary{display:grid;grid-template-columns:14px 74px 1fr 60px;gap:8px;padding:10px 4px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+details.req>summary::before{content:"▸";color:var(--sub)}
+details.req[open]>summary::before{content:"▾"}
+summary:hover{background:var(--soft)}
+summary:focus-visible{outline:2px solid var(--fg)}
+.id,.state{font-weight:600;white-space:nowrap}
+.state{text-align:right}
+.tests{margin:0 0 16px 30px;padding:0;list-style:none}
+.tests>li{padding:8px 0 8px 12px;border-left:2px solid var(--line);margin-bottom:6px}
+.tests p{margin:0}
+.meta{color:var(--sub);font-size:13px;overflow-wrap:anywhere}
+.count{margin:0 0 6px 30px;color:var(--sub);font-size:13px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+@media (max-width:560px){.tests,.count{margin-left:8px}}
+</style>
+</head>
+<body>
+{{define "test"}}
+<li>
+{{if .Checks}}<p>{{inline .Checks}}</p>{{end}}
+<p class="meta"><b class="{{class .Status}}">{{.Status}}</b> {{.Name}}（{{.File}}:{{.Line}}）{{.Elapsed}}</p>
+{{with .Subtests}}<p class="meta">内訳: {{range $i, $s := .}}{{if $i}}、{{end}}{{$s.Name}} <b class="{{class $s.Status}}">{{$s.Status}}</b> {{$s.Elapsed}}{{end}}</p>{{end}}
+{{with .Output}}<pre>{{.}}</pre>{{end}}
+</li>
+{{end}}
+<h1>要件の検証結果</h1>
+<div class="verdict {{.Class}}">
+<strong>{{.Headline}}</strong>
+<p>要件 {{.Total}}件: 達成 {{.Met}}、未達 {{.Violated}}、未検証 {{.Unverified}}</p>
+{{if .Conditions.Unit}}<p>e2eテストは実行の対象外である。対応する要件は「未検証」となる。</p>{{end}}
+</div>
+<dl>
+<dt>開始日時</dt><dd>{{.Start}}（所要時間 {{.Elapsed}}）</dd>
+<dt>コミット</dt><dd>{{if .Conditions.Commit}}<code>{{.Conditions.Commit}}</code>{{if .Conditions.Changed}} 未コミットの変更あり{{end}}{{else}}不明{{end}}</dd>
+<dt>Go</dt><dd>{{.Conditions.Go}}</dd>
+<dt>コマンド</dt><dd>{{range .Conditions.Commands}}<div><code>{{.}}</code></div>{{end}}</dd>
+</dl>
+{{if or .Broken .Conditions.Errors}}
+<h2>パッケージとコマンドの失敗</h2>
+{{range .Conditions.Errors}}<pre>{{.}}</pre>{{end}}
+{{range .Broken}}<p><b class="bad">失敗</b> <code>{{.Dir}}</code></p>{{with .Output}}<pre>{{.}}</pre>{{end}}{{end}}
+{{end}}
+{{range .Sections}}
+<h2>{{.Name}}</h2>
+{{range .Requirements}}
+<details class="req" id="{{.ID}}"{{if ne (class .Verdict) "good"}} open{{end}}>
+<summary><span class="id">{{.ID}}</span><span>{{inline .Text}}</span><span class="state {{class .Verdict}}">{{.Verdict}}</span></summary>
+<p class="count">対応するテスト {{len .Tests}}件のうち {{.Passed}}件が成功</p>
+<ul class="tests">{{range .Tests}}{{template "test" .}}{{end}}</ul>
+</details>
+{{end}}
+{{end}}
+{{with .Others}}
+<h2>要件に対応しないテスト</h2>
+<ul class="tests">{{range .}}{{template "test" .}}{{end}}</ul>
+{{end}}
+<h2>判定規則</h2>
+<table>
+<tr><th>判定</th><th>条件</th></tr>
+<tr><td class="good">達成</td><td>対応するテストの全件が成功</td></tr>
+<tr><td class="bad">未達</td><td>対応するテストの1件以上が失敗。panicやタイムアウトによる中断を含む</td></tr>
+<tr><td class="open">未検証</td><td>失敗はなし。対応するテストの1件以上が未実行。スキップを含む</td></tr>
+</table>
+<p>「達成」は、各テストの確認内容の範囲での成功を示す。確認内容にない条件での動作は示さない。</p>
+{{with .OutOfScope}}
+<h2>保証の対象外</h2>
+<ul>{{range .}}<li>{{inline .}}</li>{{end}}</ul>
+{{end}}
+</body>
+</html>

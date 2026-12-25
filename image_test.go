@@ -20,6 +20,7 @@ func imageFile(t *testing.T, name string) string {
 	return string(b)
 }
 
+// checks: Dockerfileの各エージェント用ステージは、対応するエージェントのパッケージを含む。他のステージは、そのパッケージを含まない。
 // spec: AGT-1
 func TestEveryAgentHasAnImageOfItsOwn(t *testing.T) {
 	stages := map[string]string{}
@@ -43,6 +44,7 @@ func TestEveryAgentHasAnImageOfItsOwn(t *testing.T) {
 	}
 }
 
+// checks: 両エージェントの管理設定が許可するMCPサーバーは1つのみである。その起動コマンドは、ブラウザ操作用のコマンドに一致する。
 // spec: TOOL-6
 func TestAgentsMayOnlyStartTheBrowserServer(t *testing.T) {
 	var codex struct {
@@ -71,6 +73,7 @@ func TestAgentsMayOnlyStartTheBrowserServer(t *testing.T) {
 	}
 }
 
+// checks: Claude Codeの管理設定は、自動モード、確認の省略モード、フックを無効化している。
 // spec: APR-2
 func TestClaudeCannotLeaveAskingMode(t *testing.T) {
 	var s struct {

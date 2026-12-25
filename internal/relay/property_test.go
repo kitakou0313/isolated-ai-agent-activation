@@ -94,6 +94,7 @@ func genItem(t *rapid.T) any {
 	return orJunk(t, "item", m)
 }
 
+// checks: 生成したCodexの要求のうち、LLMに届くものは、指定したモデルと許可したツールのみを含む。拒否した要求には400を返す。その遮断はログに残る。
 // spec: LLM-2, TOOL-1, TOOL-2
 func TestPropNothingUnlistedReachesTheLLM(t *testing.T) {
 	forwarded := 0
@@ -155,6 +156,7 @@ func TestPropNothingUnlistedReachesTheLLM(t *testing.T) {
 
 const offered = `{"model":"m","stream":true,"input":[],"tools":[` + chrome + `]}`
 
+// checks: 生成したLLMの応答のうち、Codexに届く呼び出しは、許可したツールのみである。その引数は `javascript:` のURLと `initScript` を含まない。通信の分割位置は結果に影響しない。
 // spec: TOOL-3, JS-2, JS-3
 func TestPropNoUnlistedCallReachesCodex(t *testing.T) {
 	passed, stopped := 0, 0
@@ -257,6 +259,7 @@ func browserScheme(s string) string {
 	return ""
 }
 
+// checks: ブラウザが `http:` と `https:` 以外のスキームとして解釈するURLは、制御文字の混入時も拒否する。`initScript` は大文字と小文字の違いを問わず拒否する。
 // spec: JS-2, JS-3
 func TestPropNoScriptURLPassesTheArgumentCheck(t *testing.T) {
 	noise := rapid.SampledFrom([]string{"", "", "", " ", "\t", "\n", "\r", "\x00", "\x01", "\u00a0", "\ufeff", "%0a", "/"})
@@ -308,6 +311,7 @@ var resultFormats = map[string]resultFormat{
 		}, "messages"},
 }
 
+// checks: ツールの結果の文章と画像の数は、中継後も変わらない。遮断したドメイン名の追記先は、最後の結果のみである。履歴の再送時も内容は同じである。
 // spec: URL-4
 func TestPropToolResultsKeepTheirContent(t *testing.T) {
 	for name, f := range resultFormats {
@@ -385,6 +389,7 @@ func (f resultFormat) check(t *rapid.T) {
 	}
 }
 
+// checks: LLMサーバーからのリダイレクトには502を返す。転送先への要求は発生しない。
 // spec: LLM-1
 func TestRedirectsAreNotFollowed(t *testing.T) {
 	calls := 0

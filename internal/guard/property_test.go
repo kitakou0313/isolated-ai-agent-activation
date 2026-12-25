@@ -16,6 +16,7 @@ import (
 	"iaa/internal/audit"
 )
 
+// checks: 複数の通信が交錯した記録でも、遮断されたホスト名をすべて正しい順序で抽出する。抽出結果にURLのパスは含まれない。
 // spec: URL-4, LOG-1, LOG-2
 func TestPropBlockedHostsFromInterleavedLog(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
@@ -64,6 +65,7 @@ func TestPropBlockedHostsFromInterleavedLog(t *testing.T) {
 }
 
 // The sender is the agent container, so assume it sends anything at all.
+// checks: agentからの任意の報告に対する記録は、最大1行のJSONである。記録の内容は、ブラウザの遮断に限られる。許可の記録は偽造できない。
 // spec: LOG-3, LOG-4
 func TestPropReportsCannotForgeLogEntries(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {

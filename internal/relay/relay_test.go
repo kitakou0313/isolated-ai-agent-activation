@@ -64,6 +64,7 @@ func request(tools string) string {
 	return `{"model":"m","stream":true,"input":[],"tools":[` + tools + `]}`
 }
 
+// checks: Codexからの要求のうち、別のモデル、許可外のツール、別のエンドポイント、不正な形式のものには、400を返す。これらの要求はLLMに到達しない。
 // spec: LLM-1, LLM-2, TOOL-2
 func TestRequestRefused(t *testing.T) {
 	e := start(t)
@@ -97,6 +98,7 @@ func TestRequestRefused(t *testing.T) {
 	}
 }
 
+// checks: 無効化できない既知の組み込みツールは、Codexの要求から除去される。要求自体は、許可したツールとともにLLMに到達する。
 // spec: TOOL-2
 func TestRequestFlattened(t *testing.T) {
 	e := start(t, `{"type":"response.completed","response":{"output":[]}}`)
@@ -129,6 +131,7 @@ func TestToolResultsSimplified(t *testing.T) {
 	}
 }
 
+// checks: 遮断したドメイン名は、Codexのツールの結果に追記されてLLMに届く。追記は該当する結果のみに付く。回答済みの結果は変わらない。
 // spec: URL-4
 func TestBlockedHostsExplained(t *testing.T) {
 	e := start(t)
@@ -166,6 +169,7 @@ func call(typ, name, args string) string {
 	return fmt.Sprintf(`{"type":"response.output_item.%s","item":{"type":"function_call","call_id":"c","name":%q,"arguments":%s}}`, typ, name, a)
 }
 
+// checks: LLMの応答のうち、許可外ツールの呼び出し、`javascript:` などのURL、`initScript` は、Codexに到達しない。許可した呼び出しは到達する。ツールの引数はログに残らない。
 // spec: TOOL-3, JS-2, JS-3, LOG-2
 func TestResponseChecked(t *testing.T) {
 	for name, c := range map[string]struct {

@@ -141,6 +141,7 @@ func readNotice(t *testing.T, screen string) notice {
 	return n
 }
 
+// checks: ブラウザ画面のURL、セッション名、ログの場所、警告は、Enterの入力まで画面に見える。待機中のURLには接続できる。エージェントはEnterの入力後に起動する。別の端末の `iaa view` は同じURLを開く。
 // spec: UI-1, UI-3
 func TestUserFindsTheBrowserView(t *testing.T) {
 	eachAgent(t, func(t *testing.T, a agentCase) {
@@ -174,6 +175,7 @@ func TestUserFindsTheBrowserView(t *testing.T) {
 	})
 }
 
+// checks: 待機中のCtrl-Cにより、エージェントの起動なしで終了する。コンテナなどの資源は残存しない。
 // spec: UI-2
 func TestUserQuitsBeforeTheAgentStarts(t *testing.T) {
 	t.Parallel()
@@ -192,6 +194,7 @@ func TestUserQuitsBeforeTheAgentStarts(t *testing.T) {
 	}
 }
 
+// checks: LLMサーバーの停止中の起動では、接続できない旨が画面に見える。終了コードは0以外である。
 // spec: UI-4
 func TestUserSeesWhyTheStartFailed(t *testing.T) {
 	t.Parallel()
@@ -206,6 +209,7 @@ func TestUserSeesWhyTheStartFailed(t *testing.T) {
 }
 
 // Not parallel: another test's clean could take the leftovers away first.
+// checks: `iaa check` の画面に、モデル名、許可URL、ツール、確認モードが見える。`iaa clean` の画面に、削除したセッション数が見える。残存物は実際に消滅する。
 // spec: UI-5
 func TestUserChecksAndCleans(t *testing.T) {
 	a := agents[0] // any will do

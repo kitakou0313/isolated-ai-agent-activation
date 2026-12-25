@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// checks: 許可できる組み込みツールは、そのエージェント自身のものに限られる。シェル、ファイル操作、他のエージェントのツールは拒否する。未知のエージェント名も拒否する。
 // spec: AGT-1, TOOL-4
 func TestEachAgentHasItsOwnBuiltinTools(t *testing.T) {
 	check := func(agent string, builtin ...string) error {

@@ -33,6 +33,7 @@ func genV4(t *rapid.T) [4]byte {
 	return b
 }
 
+// checks: 生成したIPv4アドレスのうち、ループバックなどへの接続は常に拒否する。プライベートアドレスへの接続は、明示した場合のみ許可する。IPv6形式に埋め込んだIPv4アドレスも検査の対象である。
 // spec: NET-4
 func TestPropPrivateAddressesAreRefused(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
@@ -61,6 +62,7 @@ func TestPropPrivateAddressesAreRefused(t *testing.T) {
 	})
 }
 
+// checks: 名前解決の結果がプライベートアドレスまたはLLMサーバーである接続は拒否する。別名によるLLMサーバーへの接続も拒否の対象である。それ以外の接続は、この検査では拒否しない。
 // spec: NET-3, NET-4, NET-5
 func TestPropDialOnlyReachesPermittedTargets(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
@@ -111,6 +113,7 @@ func TestPropDialOnlyReachesPermittedTargets(t *testing.T) {
 	})
 }
 
+// checks: 許可していないホスト、ポート、スキームへの要求には403を返す。名前解決は行わない。遮断はログに残る。
 // spec: NET-3, LOG-1
 func TestPropUnlistedTargetsAreDeniedAndLogged(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {

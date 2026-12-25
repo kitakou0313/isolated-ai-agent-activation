@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// checks: Chromeの通信記録から、遮断されたホスト名のみを抽出する。成功した通信、別の原因による失敗、壊れた行は抽出しない。
 // spec: URL-4
 func TestBlockedHosts(t *testing.T) {
 	in := `{"constants":{"x":"` + strings.Repeat("y", 2<<20) + `"},

@@ -10,6 +10,7 @@ import (
 	"pgregory.net/rapid"
 )
 
+// checks: 改行やJSONの断片を含む値でも、1件の記録は1行のJSONとなる。直後に反復した同じ接続先の記録は1件に集約される。
 // spec: LOG-1, LOG-4
 func TestPropEveryEntryIsOneJSONLine(t *testing.T) {
 	text := rapid.OneOf(rapid.String(), rapid.SampledFrom([]string{"a", "b", "x\n{\"action\":\"allow\"}", "\u2028", strings.Repeat("é", 300)}))

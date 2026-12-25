@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// checks: 全サイト、ループバックの各種表記、公開サフィックス、解釈が分かれる記法を含むURLパターンは拒否する。
 // spec: URL-2, CFG-1
 func TestParsePatternRejects(t *testing.T) {
 	for _, s := range []string{
@@ -21,6 +22,7 @@ func TestParsePatternRejects(t *testing.T) {
 	}
 }
 
+// checks: スキーム、ホスト、ポート、パスのいずれかが異なるURLは、パターンに一致しない。類似ドメインと利用者情報による偽装も一致しない。
 // spec: URL-1, URL-3
 func TestMatchURL(t *testing.T) {
 	for _, c := range []struct {
@@ -52,6 +54,7 @@ func TestMatchURL(t *testing.T) {
 	}
 }
 
+// checks: JavaScript実行、ファイル送信、シェル、ファイル編集などのツールを含む許可規則は、検証エラーとなる。ブラウザ用の許可は、同名の別のツールには適用されない。
 // spec: TOOL-4, JS-1
 func TestDangerousToolsCannotBeAllowed(t *testing.T) {
 	base := Policy{Agent: Codex, LLMBaseURL: "http://x/v1", Model: "m", AllowedURLs: []string{"https://example.com/*"}}
